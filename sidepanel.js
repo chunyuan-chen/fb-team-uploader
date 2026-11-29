@@ -1,0 +1,1332 @@
+/**
+ * sidepanel.js (v3.0)
+ * 1. 本機物件資料夾讀取（Case Study Excel / txt / 資料夾名稱備援）＋自動壓縮照片（最長邊 1600px, JPEG 82%）
+ * 2. 所有編輯、草稿、物件庫、社團清單與勾選狀態、風控設定、名片皆即時存於 chrome.storage.local，重開不遺失
+ * 3. 支援 B1 一鍵掃描已加入社團（預設未勾選，由夥伴自行挑選）、多物件交錯輪播與即時儀表板
+ * 4. 支援 C1/C2 紀錄篩選、7天刪文倒數、賀成交下架一條龍、C3 遠端規則更新
+ */
+
+(() => {
+  const MAX_FOLDER_IMAGES = 50;
+  const MP_SALE_PHOTO_LIMIT = 10;
+  const DEFAULT_REMOTE_SELECTORS_URL = 'https://raw.githubusercontent.com/chunyuan-chen/fb-team-uploader/main/selectors.json';
+
+  const el = (id) => document.getElementById(id);
+
+  let currentDraft = {
+    id: 'draft_current',
+    folderName: '',
+    parsed: {
+      title: '',
+      price: '',
+      priceWan: '',
+      area: '',
+      bedrooms: '',
+      bathrooms: '',
+      location: '',
+      roadAddress: '',
+      body: ''
+    },
+    images: [],
+    appendCard: true,
+    mpMode: 'sale',
+    fullTextOverride: null
+  };
+
+  let propertyLibrary = [];
+  let savedGroups = [];
+  let groupPostLog = {};
+  let dailyStats = { dayKey: '', count: 0 };
+  let rotationSettings = RotationCore.sanitizeOptions({});
+  let selectedRotationPropIds = new Set(['__current__']);
+  let profileData = { name: '', phone: '', line: '', company: '', footer: '' };
+  let customTemplates = { openers: [], closers: [] };
+  let dragSrcIdx = null;
+  let draftSaveTimer = null;
+  let countdownInterval = null;
+  let latestRotationState = null;
+
+  // --- Tabs ---
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+      document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
+      btn.classList.add('active');
+      el(`tab-${btn.dataset.tab}`)?.classList.add('active');
+      if (btn.dataset.tab === 'groups') {
+        renderRotationPropertyList();
+        renderGroupList();
+      }
+      if (btn.dataset.tab === 'records') {
+        renderRecords();
+      }
+    });
+  });
+
+  // --- 通用輔助 ---
+  function naturalSort(a, b) {
+    return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+  }
+
+  function compressImageFile(file, maxDim = 1600, quality = 0.82) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          let w = img.width;
+          let h = img.height;
+          if (w > maxDim || h > maxDim) {
+            if (w >= h) {
+              h = Math.round((h * maxDim) / w);
+              w = maxDim;
+            } else {
+              w = Math.round((w * maxDim) / h);
+              h = maxDim;
+            }
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, w, h);
+          const dataUrl = canvas.toDataURL('image/jpeg', quality);
+          resolve({
+            name: file.name.replace(/\.[^.]+$/, '') + '.jpg',
+            type: 'image/jpeg',
+            dataUrl
+          });
+        };
+        img.onerror = () => reject(new Error(`無法讀取圖片：${file.name}`));
+        img.src = reader.result;
+      };
+      reader.onerror = () => reject(new Error(`無法載入檔案：${file.name}`));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function buildCardText(prof) {
+    if (!prof) return '';
+    const lines = [];
+    if (prof.footer) {
+      lines.push(prof.footer.trim());
+      lines.push('');
+    }
+    if (prof.name) lines.push(`👤 承辦人：${prof.name}`);
+    if (prof.phone) lines.push(`📞 賞屋專線：${prof.phone}`);
+    if (prof.line) lines.push(`💬 LINE ID：${prof.line}`);
+    if (prof.company) lines.push(`🏢 ${prof.company}`);
+    if (lines.length === 0) return '';
+    return `\n\n━━━━━━━━━━━━━━\n${lines.join('\n')}`;
+  }
+
+  function composeFullText(body, appendCard) {
+    const cleanBody = (body || '').trim();
+    if (!appendCard) return cleanBody;
+    return cleanBody + buildCardText(profileData);
+  }
+
+  function showUploadLog(msg, isError = false) {
+    const box = el('uploadLog');
+    box.classList.remove('hidden');
+    box.style.background = isError ? '#991b1b' : '#1f2937';
+    box.textContent = msg;
+  }
+
+  function scheduleSaveDraft() {
+    clearTimeout(draftSaveTimer);
+    draftSaveTimer = setTimeout(() => {
+      chrome.storage.local.set({ activeDraft: currentDraft }).catch(() => {});
+    }, 300);
+  }
+
+  // --- 解析資料夾名稱與 .txt 備援 ---
+  function parseFolderNameFallback(folderName) {
+    const parts = folderName.split(/[-_]/).map((s) => s.trim()).filter(Boolean);
+    let price = '';
+    let priceWan = '';
+    let title = folderName;
+    let rawAddr = '';
+
+    for (const p of parts) {
+      const mWan = p.match(/(\d+(?:\.\d+)?)\s*萬/);
+      const mCodePrice = p.match(/^[A-Za-z]?(\d{3,5})$/);
+      if (mWan) {
+        priceWan = mWan[1];
+        price = String(Math.round(Number(mWan[1]) * 10000));
+      } else if (!price && mCodePrice) {
+        priceWan = mCodePrice[1];
+        price = String(Math.round(Number(mCodePrice[1]) * 10000));
+      } else if (/[路街大道區鄉鎮市縣]/.test(p) && !rawAddr) {
+        rawAddr = p;
+      } else if (p.length >= 4 && title === folderName) {
+        title = p;
+      }
+    }
+    const roadAddress = XlsParser.maskAddressToRoad(rawAddr);
+    const adminCity = XlsParser.extractFirstLevelAdmin(rawAddr || roadAddress);
+    return {
+      title,
+      price,
+      priceWan,
+      area: '',
+      bedrooms: '',
+      bathrooms: '',
+      location: adminCity,
+      roadAddress,
+      body: `🏡 【${title}】\n${roadAddress ? `📍 位置：${roadAddress}\n` : ''}${priceWan ? `💰 開價：${Number(priceWan).toLocaleString()} 萬\n` : ''}`
+    };
+  }
+
+  function parseTextFileContent(txt) {
+    const getField = (keys) => {
+      for (const k of keys) {
+        const re = new RegExp(`^${k}[：:](.+)$`, 'm');
+        const m = txt.match(re);
+        if (m) return m[1].trim();
+      }
+      return '';
+    };
+    const title = getField(['標題', '案名']);
+    const rawPrice = getField(['價格', '總價', '開價']);
+    let price = '';
+    let priceWan = '';
+    if (rawPrice) {
+      if (rawPrice.includes('萬')) {
+        const n = Number(rawPrice.replace(/[^\d.]/g, ''));
+        if (n) {
+          priceWan = String(n);
+          price = String(Math.round(n * 10000));
+        }
+      } else {
+        const n = Number(rawPrice.replace(/[^\d.]/g, ''));
+        if (n) {
+          price = String(Math.round(n));
+          priceWan = n >= 10000 ? String(Math.round(n / 10000)) : String(n);
+        }
+      }
+    }
+    const area = getField(['坪數', '總建坪']).replace(/[^\d.]/g, '');
+    const rawAddr = getField(['地址', '位置', '地點']);
+    const roadAddress = XlsParser.maskAddressToRoad(rawAddr);
+    const location = XlsParser.extractFirstLevelAdmin(rawAddr || roadAddress);
+    const bodyMatch = txt.match(/文案[：:]\s*([\s\S]*)$/);
+    const body = bodyMatch ? bodyMatch[1].trim() : txt.trim();
+    return { title, price, priceWan, area, bedrooms: '', bathrooms: '', location, roadAddress, body };
+  }
+
+  // --- 渲染 Tab 1 UI ---
+  function syncDraftToUI() {
+    const hasContent = Boolean(currentDraft.parsed.title || currentDraft.images.length > 0 || currentDraft.parsed.body || currentDraft.fullTextOverride);
+    el('previewArea').classList.toggle('hidden', !hasContent);
+    el('btnFillMarketplace').disabled = !hasContent;
+    el('btnFillCurrentGroup').disabled = !hasContent;
+
+    el('fieldTitle').value = currentDraft.parsed.title || '';
+    el('fieldPrice').value = currentDraft.parsed.price || '';
+    el('fieldLocation').value = currentDraft.parsed.location || '';
+    el('fieldArea').value = currentDraft.parsed.area || '';
+    el('chkAppendCard').checked = currentDraft.appendCard !== false;
+
+    const modeRadio = document.querySelector(`input[name="mpMode"][value="${currentDraft.mpMode || 'sale'}"]`);
+    if (modeRadio) modeRadio.checked = true;
+
+    const fullText = currentDraft.fullTextOverride !== null
+      ? currentDraft.fullTextOverride
+      : composeFullText(currentDraft.parsed.body, currentDraft.appendCard !== false);
+    el('fieldFullText').value = fullText;
+
+    renderThumbs();
+    renderRotationPropertyList();
+  }
+
+  function renderThumbs() {
+    const grid = el('thumbGrid');
+    grid.innerHTML = '';
+    const count = currentDraft.images.length;
+    el('imgCountBadge').textContent = `${count} 張`;
+    el('photoLimitNotice').classList.toggle('hidden', count <= MP_SALE_PHOTO_LIMIT);
+
+    currentDraft.images.forEach((img, idx) => {
+      const item = document.createElement('div');
+      item.className = 'thumb-item' + (idx === 0 ? ' is-cover' : '');
+      item.draggable = true;
+      item.dataset.idx = idx;
+
+      item.innerHTML = `
+        <img src="${img.dataUrl}" alt="${img.name}" />
+        <button type="button" class="thumb-star" title="設為首圖">⭐</button>
+        <button type="button" class="thumb-del" title="刪除此照片">✕</button>
+        <span class="thumb-idx">${idx === 0 ? '首圖' : `#${idx + 1}`}</span>
+      `;
+
+      item.querySelector('.thumb-del').addEventListener('click', (e) => {
+        e.stopPropagation();
+        currentDraft.images.splice(idx, 1);
+        renderThumbs();
+        scheduleSaveDraft();
+      });
+
+      item.querySelector('.thumb-star').addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (idx === 0) return;
+        const [picked] = currentDraft.images.splice(idx, 1);
+        currentDraft.images.unshift(picked);
+        renderThumbs();
+        scheduleSaveDraft();
+      });
+
+      item.addEventListener('dragstart', () => { dragSrcIdx = idx; });
+      item.addEventListener('dragover', (e) => { e.preventDefault(); });
+      item.addEventListener('drop', (e) => {
+        e.preventDefault();
+        if (dragSrcIdx === null || dragSrcIdx === idx) return;
+        const [moved] = currentDraft.images.splice(dragSrcIdx, 1);
+        currentDraft.images.splice(idx, 0, moved);
+        dragSrcIdx = null;
+        renderThumbs();
+        scheduleSaveDraft();
+      });
+
+      grid.appendChild(item);
+    });
+  }
+
+  function buildPayloadFromUI() {
+    const mode = document.querySelector('input[name="mpMode"]:checked')?.value || 'sale';
+    const fullText = el('fieldFullText').value.trim();
+    const price = el('fieldPrice').value.trim();
+    return {
+      mode,
+      parsed: {
+        ...currentDraft.parsed,
+        title: el('fieldTitle').value.trim(),
+        price,
+        priceWan: price ? String(Math.round(Number(price) / 10000)) : currentDraft.parsed.priceWan,
+        location: el('fieldLocation').value.trim(),
+        area: el('fieldArea').value.trim()
+      },
+      fullText,
+      images: currentDraft.images
+    };
+  }
+
+  // 監聽 Tab 1 表單輸入並即時儲存草稿
+  ['fieldTitle', 'fieldPrice', 'fieldLocation', 'fieldArea'].forEach((fid) => {
+    el(fid).addEventListener('input', () => {
+      currentDraft.parsed.title = el('fieldTitle').value.trim();
+      currentDraft.parsed.price = el('fieldPrice').value.trim();
+      currentDraft.parsed.location = el('fieldLocation').value.trim();
+      currentDraft.parsed.area = el('fieldArea').value.trim();
+      scheduleSaveDraft();
+      renderRotationPropertyList();
+    });
+  });
+
+  el('fieldFullText').addEventListener('input', () => {
+    currentDraft.fullTextOverride = el('fieldFullText').value;
+    scheduleSaveDraft();
+  });
+
+  el('chkAppendCard').addEventListener('change', () => {
+    currentDraft.appendCard = el('chkAppendCard').checked;
+    currentDraft.fullTextOverride = null;
+    el('fieldFullText').value = composeFullText(currentDraft.parsed.body, currentDraft.appendCard);
+    scheduleSaveDraft();
+  });
+
+  document.querySelectorAll('input[name="mpMode"]').forEach((r) => {
+    r.addEventListener('change', () => {
+      currentDraft.mpMode = r.value;
+      scheduleSaveDraft();
+    });
+  });
+
+  el('addPhotoInput').addEventListener('change', async (e) => {
+    const files = Array.from(e.target.files || []).filter((f) => f.type.startsWith('image/'));
+    if (files.length === 0) return;
+    el('folderStatus').textContent = `⏳ 正在壓縮新增 ${files.length} 張照片...`;
+    for (const f of files) {
+      if (currentDraft.images.length >= MAX_FOLDER_IMAGES) break;
+      try {
+        currentDraft.images.push(await compressImageFile(f));
+      } catch (err) {
+        console.warn(err);
+      }
+    }
+    el('folderStatus').textContent = `✅ 目前共 ${currentDraft.images.length} 張照片`;
+    syncDraftToUI();
+    scheduleSaveDraft();
+    e.target.value = '';
+  });
+
+  el('btnClearPhotos').addEventListener('click', () => {
+    if (currentDraft.images.length === 0) return;
+    if (!confirm('確定要清空目前載入的所有照片嗎？')) return;
+    currentDraft.images = [];
+    renderThumbs();
+    scheduleSaveDraft();
+  });
+
+  el('folderInput').addEventListener('change', async (e) => {
+    const files = Array.from(e.target.files || []).filter((f) => {
+      const n = f.name;
+      return !n.startsWith('.') && n !== 'Thumbs.db' && n !== 'desktop.ini';
+    });
+    if (files.length === 0) return;
+
+    const relPath = files[0].webkitRelativePath || '';
+    const folderName = relPath.split('/')[0] || '已選取資料夾';
+    el('folderStatus').textContent = `⏳ 正在解析「${folderName}」與壓縮照片...`;
+
+    const xlsFile = files.find((f) => /\.(xls|xlsx)$/i.test(f.name) && !f.name.startsWith('~$'));
+    const txtFile = files.find((f) => /\.txt$/i.test(f.name));
+    const imageFiles = files.filter((f) => /\.(jpe?g|png|webp|gif|bmp)$/i.test(f.name)).sort(naturalSort).slice(0, MAX_FOLDER_IMAGES);
+
+    let parsed = null;
+    if (xlsFile) {
+      try {
+        const res = await XlsParser.parseExcelFile(xlsFile);
+        parsed = {
+          ...res,
+          roadAddress: res.location,
+          location: res.adminCity || XlsParser.extractFirstLevelAdmin(res.location)
+        };
+      } catch (err) {
+        console.warn('Excel 解析失敗，改用備援：', err);
+      }
+    }
+    if (!parsed && txtFile) {
+      parsed = parseTextFileContent(await txtFile.text());
+    }
+    if (!parsed) {
+      parsed = parseFolderNameFallback(folderName);
+    }
+
+    const images = [];
+    for (const imgF of imageFiles) {
+      try {
+        images.push(await compressImageFile(imgF));
+      } catch (err) {
+        console.warn(err);
+      }
+    }
+
+    currentDraft = {
+      id: 'draft_' + Date.now(),
+      folderName,
+      parsed,
+      images,
+      appendCard: el('chkAppendCard').checked,
+      mpMode: document.querySelector('input[name="mpMode"]:checked')?.value || 'sale',
+      fullTextOverride: null
+    };
+
+    el('folderStatus').textContent = `✅ 已載入「${folderName}」（${images.length} 張照片）`;
+    syncDraftToUI();
+    scheduleSaveDraft();
+  });
+
+  // --- 物件庫管理 (A2 + 持久化) ---
+  function renderPropertyLibrary() {
+    const listEl = el('propertyLibraryList');
+    el('libraryCountBadge').textContent = `${propertyLibrary.length} 間`;
+    listEl.innerHTML = '';
+
+    if (propertyLibrary.length === 0) {
+      listEl.innerHTML = '<div class="hint-text" style="margin-top:0;">尚未儲存任何物件。載入資料夾後按上方「💾 存進物件庫」，就能一次排程多間物件交錯輪播。</div>';
+      return;
+    }
+
+    propertyLibrary.forEach((item) => {
+      const row = document.createElement('div');
+      row.className = 'lib-item';
+      const priceLabel = item.parsed?.priceWan ? `${Number(item.parsed.priceWan).toLocaleString()} 萬` : '';
+      row.innerHTML = `
+        <div class="lib-item-info">
+          <div class="lib-item-title">🏡 ${item.parsed?.title || '未命名物件'}</div>
+          <div class="lib-item-sub">${priceLabel} ｜ ${item.parsed?.roadAddress || item.parsed?.location || ''} ｜ ${(item.images || []).length} 張照</div>
+        </div>
+        <div class="lib-item-actions">
+          <button type="button" class="mini-pill lib-load-btn">載入</button>
+          <button type="button" class="del-btn lib-del-btn" title="刪除">✕</button>
+        </div>
+      `;
+
+      row.querySelector('.lib-load-btn').addEventListener('click', () => {
+        currentDraft = JSON.parse(JSON.stringify(item));
+        el('folderStatus').textContent = `✅ 已從物件庫載入「${currentDraft.parsed?.title || '物件'}」`;
+        syncDraftToUI();
+        scheduleSaveDraft();
+      });
+
+      row.querySelector('.lib-del-btn').addEventListener('click', async () => {
+        if (!confirm(`確定要從物件庫移除「${item.parsed?.title || '此物件'}」嗎？`)) return;
+        propertyLibrary = propertyLibrary.filter((p) => p.id !== item.id);
+        selectedRotationPropIds.delete(item.id);
+        await chrome.storage.local.set({ propertyLibrary });
+        renderPropertyLibrary();
+        renderRotationPropertyList();
+      });
+
+      listEl.appendChild(row);
+    });
+  }
+
+  el('btnSaveToLibrary').addEventListener('click', async () => {
+    const payload = buildPayloadFromUI();
+    if (!payload.parsed.title) {
+      alert('請先填入案名 / 標題再存進物件庫！');
+      return;
+    }
+    const existingIdx = propertyLibrary.findIndex((p) => p.parsed?.title === payload.parsed.title);
+    const entry = {
+      id: existingIdx >= 0 ? propertyLibrary[existingIdx].id : 'lib_' + Date.now(),
+      folderName: currentDraft.folderName,
+      parsed: payload.parsed,
+      fullTextOverride: payload.fullText,
+      appendCard: el('chkAppendCard').checked,
+      mpMode: payload.mode,
+      images: currentDraft.images.slice(),
+      savedAt: Date.now()
+    };
+
+    if (existingIdx >= 0) {
+      propertyLibrary[existingIdx] = entry;
+    } else {
+      propertyLibrary.unshift(entry);
+    }
+
+    selectedRotationPropIds.add(entry.id);
+    await chrome.storage.local.set({
+      propertyLibrary,
+      selectedRotationPropIds: Array.from(selectedRotationPropIds)
+    });
+    renderPropertyLibrary();
+    renderRotationPropertyList();
+    showUploadLog(`💾 已將「${payload.parsed.title}」存進物件庫！可至「📢 輪播」分頁進行多物件交錯排程。`);
+  });
+
+  // --- Tab 1 執行單次填表 ---
+  async function getActiveFbTabOrCreate(targetUrl) {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (targetUrl) {
+      if (tab && tab.id) {
+        await chrome.tabs.update(tab.id, { url: targetUrl });
+        await waitForTabLoad(tab.id);
+        return tab.id;
+      }
+      const created = await chrome.tabs.create({ url: targetUrl });
+      await waitForTabLoad(created.id);
+      return created.id;
+    }
+    return tab?.id;
+  }
+
+  function waitForTabLoad(tabId) {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        chrome.tabs.onUpdated.removeListener(listener);
+        resolve();
+      }, 18000);
+      function listener(id, info) {
+        if (id === tabId && info.status === 'complete') {
+          clearTimeout(timer);
+          chrome.tabs.onUpdated.removeListener(listener);
+          setTimeout(resolve, 1400);
+        }
+      }
+      chrome.tabs.onUpdated.addListener(listener);
+    });
+  }
+
+  async function ensureContentReady(tabId) {
+    try {
+      await chrome.tabs.sendMessage(tabId, { action: 'PING' });
+    } catch {
+      await chrome.scripting.executeScript({ target: { tabId }, files: ['selectors.js', 'content.js'] });
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+
+  el('btnFillMarketplace').addEventListener('click', async () => {
+    const payload = buildPayloadFromUI();
+    if (payload.mode === 'sale' && payload.images.length > MP_SALE_PHOTO_LIMIT) {
+      payload.images = payload.images.slice(0, MP_SALE_PHOTO_LIMIT);
+    }
+    const targetUrl = payload.mode === 'rental'
+      ? 'https://www.facebook.com/marketplace/create/rental'
+      : 'https://www.facebook.com/marketplace/create/item';
+
+    showUploadLog('⏳ 正在自動跳轉到 Marketplace 並填寫欄位...');
+    const tabId = await getActiveFbTabOrCreate(targetUrl);
+    await ensureContentReady(tabId);
+    const res = await chrome.tabs.sendMessage(tabId, { action: 'FILL_MARKETPLACE', payload });
+    if (res?.ok) {
+      showUploadLog(`✅ 已填入：${(res.filled || []).join('、')} ＋ ${res.imgCount || 0} 張照片。請在臉書畫面確認後自己勾選同步社團並按「發佈」！`);
+    } else {
+      showUploadLog(`❌ 填入失敗：${res?.error || '請確認已登入 Facebook'}`, true);
+    }
+  });
+
+  el('btnFillCurrentGroup').addEventListener('click', async () => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.id || !tab.url?.includes('facebook.com/groups/')) {
+      showUploadLog('⚠️ 請先在左側瀏覽器打開任一個 Facebook 社團頁面！', true);
+      return;
+    }
+    const payload = buildPayloadFromUI();
+    payload.antiDupImage = rotationSettings.antiDupImage;
+    payload.autoSubmit = false;
+    payload.watchManual = false;
+
+    showUploadLog('⏳ 正在填入目前開啟的 FB 社團貼文...');
+    await ensureContentReady(tab.id);
+    const res = await chrome.tabs.sendMessage(tab.id, { action: 'FILL_GROUP_POST', payload });
+    if (res?.ok) {
+      showUploadLog(`✅ 社團圖文填入完成（${res.imgCount ?? 0} 張照片）！請確認後按下「發佈」。`);
+      chrome.runtime.sendMessage({
+        type: 'RECORD_PUBLISHED_ITEM',
+        record: {
+          platform: 'group',
+          title: payload.parsed?.title,
+          priceWan: payload.parsed?.priceWan,
+          roadAddress: payload.parsed?.roadAddress || payload.parsed?.location || '',
+          groupName: res.groupName || 'FB 社團',
+          url: res.postUrl || tab.url.split('?')[0],
+          postStatus: res.postStatus || 'active',
+          urlUncertain: Boolean(res.urlUncertain)
+        }
+      }).catch(() => {});
+    } else {
+      showUploadLog(`❌ 填入失敗：${res?.error || '未知錯誤'}`, true);
+    }
+  });
+
+  // --- Tab 2: 輪播物件選取 & 社團清單 (B1 + 完整儲存) ---
+  function renderRotationPropertyList() {
+    const container = el('rotPropertyList');
+    if (!container) return;
+    container.innerHTML = '';
+
+    const candidates = [];
+    if (currentDraft.parsed?.title || currentDraft.fullTextOverride) {
+      const p = buildPayloadFromUI();
+      candidates.push({
+        id: '__current__',
+        parsed: p.parsed,
+        fullText: p.fullText,
+        images: p.images,
+        labelPrefix: '【目前編輯】'
+      });
+    }
+    propertyLibrary.forEach((item) => {
+      const fullText = item.fullTextOverride || composeFullText(item.parsed?.body, item.appendCard !== false);
+      candidates.push({
+        id: item.id,
+        parsed: item.parsed,
+        fullText,
+        images: item.images || [],
+        labelPrefix: ''
+      });
+    });
+
+    if (candidates.length === 0) {
+      container.innerHTML = '<div class="hint-text" style="margin-top:0;">請先到「📂 上架」選擇物件資料夾或存進物件庫。</div>';
+      el('rotPropSelectedCount').textContent = '0 間';
+      return;
+    }
+
+    let selectedCount = 0;
+    candidates.forEach((item) => {
+      const isChecked = selectedRotationPropIds.has(item.id);
+      if (isChecked) selectedCount++;
+      const row = document.createElement('div');
+      row.className = 'group-item';
+      row.innerHTML = `
+        <label>
+          <input type="checkbox" ${isChecked ? 'checked' : ''} />
+          <span class="group-name-txt">${item.labelPrefix}${item.parsed?.title || '未命名物件'}</span>
+        </label>
+        <span class="hint-text" style="margin-top:0; font-size:11px;">${(item.images || []).length} 張照</span>
+      `;
+      row.querySelector('input').addEventListener('change', async (e) => {
+        if (e.target.checked) selectedRotationPropIds.add(item.id);
+        else selectedRotationPropIds.delete(item.id);
+        await chrome.storage.local.set({ selectedRotationPropIds: Array.from(selectedRotationPropIds) });
+        renderRotationPropertyList();
+      });
+      container.appendChild(row);
+    });
+    el('rotPropSelectedCount').textContent = `${selectedCount} 間`;
+  }
+
+  function getFilteredGroups() {
+    const kw = (el('groupSearchInput')?.value || '').trim().toLowerCase();
+    if (!kw) return savedGroups;
+    return savedGroups.filter((g) =>
+      (g.name || '').toLowerCase().includes(kw) || (g.tag || '').toLowerCase().includes(kw)
+    );
+  }
+
+  function renderGroupList() {
+    const listEl = el('groupList');
+    if (!listEl) return;
+    listEl.innerHTML = '';
+
+    const totalChecked = savedGroups.filter((g) => g.checked).length;
+    el('groupSelectedCount').textContent = `${totalChecked} / ${savedGroups.length} 個`;
+
+    const visible = getFilteredGroups();
+    if (visible.length === 0) {
+      listEl.innerHTML = `<div class="hint-text" style="margin-top:0;">${savedGroups.length === 0 ? '尚未建立社團清單，可點擊上方「🔍 一鍵掃描我已加入的 FB 社團」。' : '找不到符合關鍵字的社團。'}</div>`;
+      return;
+    }
+
+    const nowMs = Date.now();
+    visible.forEach((g) => {
+      const check = RotationCore.canPostToGroup(g.url, groupPostLog, rotationSettings, nowMs);
+      const item = document.createElement('div');
+      item.className = 'group-item';
+      item.innerHTML = `
+        <label title="${g.url}">
+          <input type="checkbox" ${g.checked ? 'checked' : ''} />
+          <span class="group-name-txt">${g.name}</span>
+        </label>
+        <div class="group-meta-right">
+          ${!check.allowed ? `<span class="group-cd-tag" title="${check.reason}">冷卻中</span>` : ''}
+          <button type="button" class="group-tag" title="點擊編輯分組標籤">${g.tag || '+標籤'}</button>
+          <button type="button" class="del-btn" title="刪除社團">✕</button>
+        </div>
+      `;
+
+      item.querySelector('input').addEventListener('change', async (e) => {
+        g.checked = e.target.checked;
+        await chrome.storage.local.set({ savedGroups });
+        el('groupSelectedCount').textContent = `${savedGroups.filter((x) => x.checked).length} / ${savedGroups.length} 個`;
+      });
+
+      item.querySelector('.group-tag').addEventListener('click', async () => {
+        const tag = prompt(`為「${g.name}」設定分組標籤（例如：桃園南崁、高雄北區）：`, g.tag || '');
+        if (tag === null) return;
+        g.tag = tag.trim();
+        await chrome.storage.local.set({ savedGroups });
+        renderGroupList();
+      });
+
+      item.querySelector('.del-btn').addEventListener('click', async () => {
+        savedGroups = savedGroups.filter((x) => x.url !== g.url);
+        await chrome.storage.local.set({ savedGroups });
+        renderGroupList();
+      });
+
+      listEl.appendChild(item);
+    });
+  }
+
+  el('groupSearchInput').addEventListener('input', renderGroupList);
+
+  el('btnSelectVisibleGroups').addEventListener('click', async () => {
+    getFilteredGroups().forEach((g) => { g.checked = true; });
+    await chrome.storage.local.set({ savedGroups });
+    renderGroupList();
+  });
+
+  el('btnClearVisibleGroups').addEventListener('click', async () => {
+    getFilteredGroups().forEach((g) => { g.checked = false; });
+    await chrome.storage.local.set({ savedGroups });
+    renderGroupList();
+  });
+
+  el('btnExportGroups').addEventListener('click', () => {
+    const blob = new Blob([JSON.stringify(savedGroups, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `fb-groups-list-${RotationCore.getDayKey()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+
+  el('importGroupsInput').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const arr = JSON.parse(await file.text());
+      if (!Array.isArray(arr)) throw new Error('JSON 格式錯誤');
+      const map = new Map(savedGroups.map((g) => [RotationCore.normalizeGroupUrl(g.url), g]));
+      let added = 0;
+      arr.forEach((g) => {
+        if (!g?.url) return;
+        const norm = RotationCore.normalizeGroupUrl(g.url);
+        if (!map.has(norm)) {
+          map.set(norm, { name: g.name || 'FB 社團', url: norm, checked: false, tag: g.tag || '' });
+          added++;
+        }
+      });
+      savedGroups = Array.from(map.values());
+      await chrome.storage.local.set({ savedGroups });
+      renderGroupList();
+      alert(`✅ 匯入完成！新增 ${added} 個社團（總共 ${savedGroups.length} 個）。`);
+    } catch (err) {
+      alert(`❌ 匯入失敗：${err.message}`);
+    }
+    e.target.value = '';
+  });
+
+  el('btnScanJoinedGroups').addEventListener('click', async () => {
+    const btn = el('btnScanJoinedGroups');
+    const st = el('scanGroupStatus');
+    btn.disabled = true;
+    st.classList.remove('hidden', 'error-text');
+    st.classList.add('success-text');
+    st.textContent = '⏳ 正在自動開啟您的 FB「已加入社團」頁面並捲動掃描，請稍候約 10～20 秒...';
+
+    try {
+      const res = await chrome.runtime.sendMessage({ action: 'START_SCAN_GROUPS' });
+      if (res?.ok) {
+        const data = await chrome.storage.local.get(['savedGroups']);
+        savedGroups = data.savedGroups || [];
+        renderGroupList();
+        st.textContent = `✅ 掃描完成！畫面共掃到 ${res.scannedCount} 個，本次新加入 ${res.addedCount} 個（清單共 ${res.total} 個，請在下方勾選要發的社團，勾選會自動儲存！）`;
+      } else {
+        st.classList.remove('success-text');
+        st.classList.add('error-text');
+        st.textContent = `❌ 掃描失敗：${res?.error || '請確認已登入 Facebook'}`;
+      }
+    } catch (err) {
+      st.classList.remove('success-text');
+      st.classList.add('error-text');
+      st.textContent = `❌ 掃描發生錯誤：${err.message}`;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  el('btnAddGroup').addEventListener('click', async () => {
+    const name = el('newGroupName').value.trim();
+    const rawUrl = el('newGroupUrl').value.trim();
+    if (!name || !rawUrl.includes('facebook.com/groups/')) {
+      alert('請輸入正確的社團名稱與 https://www.facebook.com/groups/... 網址');
+      return;
+    }
+    const url = RotationCore.normalizeGroupUrl(rawUrl);
+    if (!savedGroups.some((g) => RotationCore.normalizeGroupUrl(g.url) === url)) {
+      savedGroups.push({ name, url, checked: true, tag: '' });
+      await chrome.storage.local.set({ savedGroups });
+    }
+    el('newGroupName').value = '';
+    el('newGroupUrl').value = '';
+    renderGroupList();
+  });
+
+  el('btnGrabCurrentUrl').addEventListener('click', async () => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.url?.includes('facebook.com/groups/')) {
+      alert('目前分頁不是 Facebook 社團頁面！');
+      return;
+    }
+    el('newGroupUrl').value = RotationCore.normalizeGroupUrl(tab.url);
+    el('newGroupName').value = (tab.title || '').replace(/\s*\|\s*Facebook.*$/i, '').trim() || 'FB 社團';
+  });
+
+  // --- 風控設定雙向綁定＋即時儲存 ---
+  function applySettingsToUI(opts) {
+    const presetRadio = document.querySelector(`input[name="safetyPreset"][value="${opts.preset}"]`);
+    if (presetRadio) presetRadio.checked = true;
+    el('customDelayRow').classList.toggle('hidden', opts.preset !== 'custom');
+
+    el('minDelayMin').value = opts.minDelayMin;
+    el('maxDelayMin').value = opts.maxDelayMin;
+    el('dailyLimit').value = opts.dailyLimit;
+    el('perGroupDailyLimit').value = opts.perGroupDailyLimit;
+    el('perGroupCooldownHours').value = opts.perGroupCooldownHours;
+    el('activeStartHour').value = opts.activeStartHour;
+    el('activeEndHour').value = opts.activeEndHour;
+    el('autoDeleteDays').value = opts.autoDeleteDays;
+    el('chkAutoDeleteEnabled').checked = opts.autoDeleteEnabled;
+    el('chkAutoRepostOnExpire').checked = opts.autoRepostOnExpire;
+    el('autoBumpDays').value = opts.autoBumpDays;
+    el('chkSpinText').checked = opts.spinText;
+    el('chkRotateCover').checked = opts.rotateCover;
+    el('chkAntiDupImage').checked = opts.antiDupImage;
+    el('chkAutoSubmit').checked = opts.autoSubmit;
+    if (el('chkUseAiSpin')) el('chkUseAiSpin').checked = Boolean(opts.useAiSpin);
+    updateDailyStatsBadge();
+  }
+
+  function readSettingsFromUI() {
+    const preset = document.querySelector('input[name="safetyPreset"]:checked')?.value || 'steady';
+    return RotationCore.sanitizeOptions({
+      ...rotationSettings,
+      preset,
+      minDelayMin: el('minDelayMin').value,
+      maxDelayMin: el('maxDelayMin').value,
+      dailyLimit: el('dailyLimit').value,
+      perGroupDailyLimit: el('perGroupDailyLimit').value,
+      perGroupCooldownHours: el('perGroupCooldownHours').value,
+      activeStartHour: el('activeStartHour').value,
+      activeEndHour: el('activeEndHour').value,
+      autoDeleteDays: el('autoDeleteDays').value,
+      autoDeleteEnabled: el('chkAutoDeleteEnabled').checked,
+      autoRepostOnExpire: el('chkAutoRepostOnExpire').checked,
+      autoBumpDays: el('autoBumpDays').value,
+      spinText: el('chkSpinText').checked,
+      rotateCover: el('chkRotateCover').checked,
+      antiDupImage: el('chkAntiDupImage').checked,
+      autoSubmit: el('chkAutoSubmit').checked,
+      useAiSpin: el('chkUseAiSpin')?.checked || false
+    });
+  }
+
+  async function saveRotationSettingsFromUI() {
+    rotationSettings = readSettingsFromUI();
+    applySettingsToUI(rotationSettings);
+    await chrome.storage.local.set({ rotationSettings });
+  }
+
+  document.querySelectorAll('input[name="safetyPreset"]').forEach((r) => {
+    r.addEventListener('change', () => {
+      if (r.value === 'steady') {
+        el('minDelayMin').value = 25;
+        el('maxDelayMin').value = 45;
+      } else if (r.value === 'quick') {
+        el('minDelayMin').value = 3;
+        el('maxDelayMin').value = 6;
+      }
+      saveRotationSettingsFromUI();
+    });
+  });
+
+  [
+    'minDelayMin', 'maxDelayMin', 'dailyLimit', 'perGroupDailyLimit',
+    'perGroupCooldownHours', 'activeStartHour', 'activeEndHour', 'autoDeleteDays',
+    'chkAutoDeleteEnabled', 'chkAutoRepostOnExpire', 'autoBumpDays',
+    'chkSpinText', 'chkRotateCover', 'chkAntiDupImage', 'chkAutoSubmit', 'chkUseAiSpin'
+  ].forEach((id) => {
+    el(id)?.addEventListener('change', saveRotationSettingsFromUI);
+  });
+
+  function updateDailyStatsBadge() {
+    const todayKey = RotationCore.getDayKey();
+    const cnt = dailyStats?.dayKey === todayKey ? (Number(dailyStats.count) || 0) : 0;
+    el('dailyStatsBadge').textContent = `今日已發 ${cnt} / ${rotationSettings.dailyLimit}`;
+  }
+
+  // --- 輪播儀表板狀態渲染 ---
+  function renderRotationState(state) {
+    latestRotationState = state;
+    const logBox = el('queueLog');
+    const summaryEl = el('rotationSummaryText');
+    const cdEl = el('rotationCountdownText');
+    const btnStart = el('btnStartQueue');
+    const btnPause = el('btnPauseQueue');
+    const btnStop = el('btnStopQueue');
+    const btnManual = el('btnManualNext');
+
+    if (!state || state.status === 'idle') {
+      summaryEl.textContent = '尚未啟動輪播排程。可勾選多間物件＋多個社團後點擊下方開始。';
+      cdEl.classList.add('hidden');
+      btnStart.disabled = false;
+      btnPause.disabled = true;
+      btnStop.disabled = true;
+      btnManual.classList.add('hidden');
+      return;
+    }
+
+    const activeStatuses = ['running_step', 'waiting_alarm', 'waiting_active_hours', 'waiting_next_day', 'paused', 'waiting_manual'];
+    const isActive = activeStatuses.includes(state.status);
+    btnStart.disabled = isActive;
+    btnPause.disabled = !isActive;
+    btnStop.disabled = !isActive;
+    btnPause.textContent = state.status === 'paused' ? '▶️ 繼續排程' : '⏸️ 暫停排程';
+    btnManual.classList.toggle('hidden', state.status !== 'waiting_manual');
+
+    summaryEl.textContent = `進度：第 ${Math.min((state.currentIndex || 0) + (isActive ? 1 : 0), state.total || 0)} / ${state.total || 0} 筆`;
+    logBox.classList.remove('hidden', 'is-anomaly');
+    if (state.status === 'blocked_anomaly') logBox.classList.add('is-anomaly');
+    logBox.textContent = state.lastMessage || '';
+
+    if (countdownInterval) clearInterval(countdownInterval);
+    if (state.nextRunAt && ['waiting_alarm', 'waiting_active_hours', 'waiting_next_day'].includes(state.status)) {
+      cdEl.classList.remove('hidden');
+      const tick = () => {
+        const diffSec = Math.max(0, Math.round((state.nextRunAt - Date.now()) / 1000));
+        const min = Math.floor(diffSec / 60);
+        const sec = diffSec % 60;
+        cdEl.textContent = diffSec === 0
+          ? '⏳ 即將觸發下一篇發文...'
+          : `⏱️ 距離下次發文還剩 ${min} 分 ${String(sec).padStart(2, '0')} 秒（可關閉側邊欄去忙別的事）`;
+      };
+      tick();
+      countdownInterval = setInterval(tick, 1000);
+    } else {
+      cdEl.classList.add('hidden');
+    }
+  }
+
+  el('btnStartQueue').addEventListener('click', async () => {
+    const selectedProps = [];
+    if (selectedRotationPropIds.has('__current__') && (currentDraft.parsed?.title || currentDraft.fullTextOverride)) {
+      const p = buildPayloadFromUI();
+      selectedProps.push({ id: '__current__', parsed: p.parsed, fullText: p.fullText, images: p.images });
+    }
+    propertyLibrary.forEach((item) => {
+      if (selectedRotationPropIds.has(item.id)) {
+        const fullText = item.fullTextOverride || composeFullText(item.parsed?.body, item.appendCard !== false);
+        selectedProps.push({ id: item.id, parsed: item.parsed, fullText, images: item.images || [] });
+      }
+    });
+
+    if (selectedProps.length === 0) {
+      alert('請至少勾選 1 間要輪播的物件！');
+      return;
+    }
+
+    const selectedGroups = savedGroups.filter((g) => g.checked);
+    if (selectedGroups.length === 0) {
+      alert('請至少勾選 1 個要發文的 FB 社團！');
+      return;
+    }
+
+    await saveRotationSettingsFromUI();
+
+    if (rotationSettings.preset === 'quick' && selectedGroups.length > 5) {
+      const ok = confirm(`⚠️ 您選擇了「輕量快速模式」，但勾選了 ${selectedGroups.length} 個社團。為保護帳號安全，建議改用「穩健全日模式」或減少至 5 個以內。確定仍要繼續嗎？`);
+      if (!ok) return;
+    }
+
+    const res = await chrome.runtime.sendMessage({
+      action: 'START_ROTATION',
+      properties: selectedProps,
+      groups: selectedGroups,
+      options: rotationSettings
+    });
+    if (!res?.ok) {
+      alert(`⚠️ 無法啟動輪播：${res?.error || '未知錯誤'}`);
+    } else {
+      renderRotationState(res.state);
+    }
+  });
+
+  el('btnPauseQueue').addEventListener('click', () => chrome.runtime.sendMessage({ action: 'PAUSE_ROTATION' }));
+  el('btnStopQueue').addEventListener('click', () => chrome.runtime.sendMessage({ action: 'STOP_ROTATION' }));
+  el('btnManualNext').addEventListener('click', () => chrome.runtime.sendMessage({ action: 'CONFIRM_MANUAL_NEXT' }));
+
+  // --- Tab 3: 發佈紀錄與售後批量維護 ---
+  function formatDaysLeft(post) {
+    if (post.postStatus === 'deleted') return '已刪除';
+    if (post.postStatus === 'pending') return '⏳ 審核中';
+    if (!post.expiresAtTs) return '🟢 曝光中';
+    const diffDays = Math.ceil((post.expiresAtTs - Date.now()) / (24 * 3600 * 1000));
+    return diffDays > 0 ? `🟢 ${diffDays}天後自動刪` : '🧹 即將自動刪';
+  }
+
+  async function renderRecords() {
+    const container = el('recordsContainer');
+    if (!container) return;
+
+    const data = await chrome.storage.local.get(['publishedProperties']);
+    const list = data.publishedProperties || [];
+    const kw = (el('recordSearchInput')?.value || '').trim().toLowerCase();
+    const statusFilter = el('recordStatusFilter')?.value || 'all';
+
+    const filtered = list.filter((p) => {
+      if (statusFilter !== 'all' && p.status !== statusFilter) return false;
+      if (kw) {
+        const hay = `${p.title || ''} ${p.roadAddress || ''}`.toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+
+    container.innerHTML = '';
+    if (filtered.length === 0) {
+      container.innerHTML = '<div class="card"><div class="hint-text" style="margin-top:0;">目前沒有符合條件的發佈紀錄。</div></div>';
+      return;
+    }
+
+    filtered.forEach((prop) => {
+      const card = document.createElement('div');
+      card.className = 'rec-card' + (prop.status === 'sold' ? ' is-sold' : '');
+
+      const activeGroupPosts = (prop.posts || []).filter((p) => p.platform === 'group' && p.postStatus !== 'deleted');
+      const priceLabel = prop.priceWan ? `${Number(prop.priceWan).toLocaleString()} 萬` : '未標示價格';
+      const ageDays = prop.createdAtTs ? Math.max(0, Math.floor((Date.now() - prop.createdAtTs) / (24 * 3600 * 1000))) : 0;
+
+      card.innerHTML = `
+        <div class="rec-header">
+          <div class="rec-title">🏡 ${prop.title}</div>
+          <span class="rec-status ${prop.status === 'sold' ? 'sold' : 'selling'}">
+            ${prop.status === 'sold' ? '🎉 已賀成交' : `🟢 已上架 ${ageDays} 天`}
+          </span>
+        </div>
+        <div class="rec-meta">
+          💰 目前開價：<strong>${priceLabel}</strong> ｜ 📍 ${prop.roadAddress || '未填位置'}<br/>
+          🕒 最後更新：${prop.updatedAt || ''}（未刪社團貼文 ${activeGroupPosts.length} 篇）
+        </div>
+        <div class="rec-posts-list"></div>
+        <div class="rec-actions">
+          <button type="button" class="rec-btn rec-btn-pipeline">🏁 賀成交下架一條龍（留言➔刪社團文➔開商品後台）</button>
+          <button type="button" class="rec-btn rec-btn-price">✏️ 批量改價(編輯)</button>
+          <button type="button" class="rec-btn rec-btn-bump">📉 批量留言降價</button>
+          <button type="button" class="rec-btn rec-btn-sold">🎉 批量賀成交</button>
+          <button type="button" class="rec-btn rec-btn-del">🗑️ 批量刪除社團文</button>
+        </div>
+        <div class="rec-footer-bar">
+          <button type="button" class="rec-remove-link">移除此筆紀錄</button>
+        </div>
+      `;
+
+      const postsBox = card.querySelector('.rec-posts-list');
+      (prop.posts || []).forEach((post) => {
+        const row = document.createElement('div');
+        row.className = 'rec-post-row' + (post.postStatus === 'deleted' ? ' is-deleted' : '');
+        const icon = post.platform === 'marketplace' ? '🏠' : '💬';
+        const statusTag = post.platform === 'marketplace' ? '商品後台 ↗' : formatDaysLeft(post);
+        row.innerHTML = `
+          <a href="${post.url}" target="_blank" title="${post.url}">${icon} ${post.groupName}</a>
+          <span class="rec-post-badge ${post.postStatus === 'pending' ? 'pending' : ''}">${statusTag}</span>
+        `;
+        postsBox.appendChild(row);
+      });
+
+      card.querySelector('.rec-btn-pipeline').addEventListener('click', () => {
+        const soldMsg = prompt(
+          `即將啟動「${prop.title}」賀成交下架一條龍：\n1. 先在社團貼文留言賀成交（留空則略過留言直接刪文）\n2. 自動刪除 ${activeGroupPosts.length} 篇社團貼文\n3. 自動打開 Marketplace 商品後台讓您一鍵標示已售出\n\n請確認留言內容：`,
+          '🎉【賀成交】本案已順利成交，感謝屋主信任與買方支持！'
+        );
+        if (soldMsg === null) return;
+        chrome.runtime.sendMessage({
+          action: 'START_MAINT_QUEUE',
+          propId: prop.id,
+          mode: 'sold_pipeline',
+          actionPayload: { commentText: soldMsg.trim(), markSold: true }
+        });
+      });
+
+      card.querySelector('.rec-btn-price').addEventListener('click', () => {
+        if (activeGroupPosts.length === 0) return alert('此物件目前沒有可編輯的社團貼文紀錄！');
+        const oldWan = prompt('請輸入原本的價格數字（萬），例如 1798：', prop.priceWan || '');
+        if (!oldWan) return;
+        const newWan = prompt('請輸入調整後的新價格數字（萬），例如 1680：');
+        if (!newWan) return;
+        const oldFormatted = `${Number(oldWan).toLocaleString()} 萬`;
+        const newFormatted = `${Number(newWan).toLocaleString()} 萬`;
+        if (!confirm(`即將依序打開 ${activeGroupPosts.length} 篇社團貼文，將內文「${oldFormatted}」改為「${newFormatted}」，確定開始嗎？`)) return;
+        chrome.runtime.sendMessage({
+          action: 'START_MAINT_QUEUE',
+          propId: prop.id,
+          mode: 'edit',
+          actionPayload: { oldPrice: oldFormatted, newPrice: newFormatted, newPriceWan: newWan }
+        });
+      });
+
+      card.querySelector('.rec-btn-bump').addEventListener('click', () => {
+        if (activeGroupPosts.length === 0) return alert('此物件目前沒有可留言的社團貼文紀錄！');
+        const newWan = prompt('請輸入最新價格（萬），例如 1680：', prop.priceWan || '');
+        if (!newWan) return;
+        const msg = prompt('請確認要批量留言的降價／頂文內容：', `🔥【屋主誠意調整】最新開價 ${Number(newWan).toLocaleString()} 萬！歡迎私訊或來電預約賞屋！`);
+        if (!msg) return;
+        chrome.runtime.sendMessage({
+          action: 'START_MAINT_QUEUE',
+          propId: prop.id,
+          mode: 'comment',
+          actionPayload: { commentText: msg, newPriceWan: newWan }
+        });
+      });
+
+      card.querySelector('.rec-btn-sold').addEventListener('click', () => {
+        if (activeGroupPosts.length === 0) return alert('此物件目前沒有社團貼文紀錄！');
+        const msg = prompt('請確認要批量留言的賀成交內容：', '🎉【賀成交】本案已順利成交，感謝屋主信任與買方支持！歡迎委託買賣估價！');
+        if (!msg) return;
+        chrome.runtime.sendMessage({
+          action: 'START_MAINT_QUEUE',
+          propId: prop.id,
+          mode: 'comment',
+          actionPayload: { commentText: msg, markSold: true }
+        });
+      });
+
+      card.querySelector('.rec-btn-del').addEventListener('click', () => {
+        if (activeGroupPosts.length === 0) return alert('此物件已無未刪除的社團貼文！');
+        if (!confirm(`⚠️ 確定要自動前往 ${activeGroupPosts.length} 個社團並「刪除」此物件的所有貼文嗎？`)) return;
+        chrome.runtime.sendMessage({
+          action: 'START_MAINT_QUEUE',
+          propId: prop.id,
+          mode: 'delete',
+          actionPayload: { markSold: true }
+        });
+      });
+
+      card.querySelector('.rec-remove-link').addEventListener('click', async () => {
+        if (!confirm(`確定要從外掛清單移除「${prop.title}」的紀錄嗎？（不會影響臉書上已發佈的貼文）`)) return;
+        const nextList = list.filter((item) => item.id !== prop.id);
+        await chrome.storage.local.set({ publishedProperties: nextList });
+        renderRecords();
+      });
+
+      container.appendChild(card);
+    });
+  }
+
+  el('recordSearchInput').addEventListener('input', renderRecords);
+  el('recordStatusFilter').addEventListener('change', renderRecords);
+  el('btnStopMaint').addEventListener('click', () => chrome.runtime.sendMessage({ action: 'STOP_MAINT_QUEUE' }));
+
+  el('btnCheckExpiredNow').addEventListener('click', async () => {
+    const res = await chrome.runtime.sendMessage({ action: 'RUN_LIFECYCLE_CHECK_NOW' });
+    if (res?.triggered) {
+      alert(`🧹 已啟動自動清理／頂文作業（共 ${res.count} 篇）！`);
+    } else {
+      alert(`ℹ️ ${res?.reason || '目前沒有到期的舊貼文'}`);
+    }
+  });
+
+  // --- Tab 4: 我的名片、遠端規則同步、進階選配 ---
+  el('btnSaveProfile').addEventListener('click', async () => {
+    profileData = {
+      footer: el('profFooter').value.trim(),
+      name: el('profName').value.trim(),
+      phone: el('profPhone').value.trim(),
+      line: el('profLine').value.trim(),
+      company: el('profCompany').value.trim()
+    };
+    await chrome.storage.local.set({ profileData });
+    el('profileSavedMsg').classList.remove('hidden');
+    setTimeout(() => el('profileSavedMsg').classList.add('hidden'), 2500);
+    if (currentDraft.parsed.body && currentDraft.fullTextOverride === null) {
+      el('fieldFullText').value = composeFullText(currentDraft.parsed.body, currentDraft.appendCard);
+    }
+  });
+
+  el('btnSyncSelectors').addEventListener('click', async () => {
+    const msgEl = el('selectorsSyncMsg');
+    const url = el('remoteSelectorsUrl').value.trim() || DEFAULT_REMOTE_SELECTORS_URL;
+    msgEl.classList.remove('hidden', 'error-text', 'success-text');
+    msgEl.textContent = '⏳ 正在從雲端檢查並同步規則...';
+
+    const res = await chrome.runtime.sendMessage({ action: 'SYNC_REMOTE_SELECTORS', url });
+    if (res?.ok) {
+      msgEl.classList.add('success-text');
+      msgEl.textContent = `✅ 已更新至規則 v${res.meta.version}（同步時間：${res.meta.syncedAt}）`;
+      el('selectorsMetaText').textContent = `目前規則版本：v${res.meta.version}（上次同步：${res.meta.syncedAt}）`;
+    } else {
+      msgEl.classList.add('error-text');
+      msgEl.textContent = `⚠️ 更新失敗：${res?.error || '無法連線'}`;
+    }
+  });
+
+  el('btnSaveAdvanced').addEventListener('click', async () => {
+    const openers = el('customOpenersInput').value.split('\n').map((s) => s.trim()).filter(Boolean);
+    const closers = el('customClosersInput').value.split('\n').map((s) => s.trim()).filter(Boolean);
+    const geminiApiKey = el('geminiApiKey').value.trim();
+    customTemplates = { openers, closers };
+    await chrome.storage.local.set({ customTemplates, geminiApiKey });
+    await saveRotationSettingsFromUI();
+    el('advancedSavedMsg').classList.remove('hidden');
+    setTimeout(() => el('advancedSavedMsg').classList.add('hidden'), 2500);
+  });
+
+  // --- 背景即時訊息監聽 ---
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (msg.type === 'ROTATION_STATE') {
+      renderRotationState(msg.state);
+      chrome.storage.local.get(['dailyStats', 'groupPostLog']).then((d) => {
+        dailyStats = d.dailyStats || { dayKey: '', count: 0 };
+        groupPostLog = d.groupPostLog || {};
+        updateDailyStatsBadge();
+        renderGroupList();
+      });
+    }
+    if (msg.type === 'RECORDS_UPDATED') {
+      renderRecords();
+    }
+    if (msg.type === 'GROUPS_UPDATED') {
+      chrome.storage.local.get(['savedGroups']).then((d) => {
+        savedGroups = d.savedGroups || [];
+        renderGroupList();
+      });
+    }
+    if (msg.type === 'MAINT_STATUS') {
+      const bar = el('maintControlBar');
+      const txt = el('maintStatusText');
+      if (bar && txt) {
+        bar.classList.remove('hidden');
+        txt.textContent = msg.state.message;
+        el('btnStopMaint').disabled = !msg.state.running;
+      }
+    }
+  });
+
+  // --- 啟動時載入全部本機狀態 ---
+  async function loadStorage() {
+    const data = await chrome.storage.local.get([
+      'activeDraft',
+      'propertyLibrary',
+      'savedGroups',
+      'groupPostLog',
+      'dailyStats',
+      'rotationSettings',
+      'selectedRotationPropIds',
+      'rotationState',
+      'maintState',
+      'profileData',
+      'customTemplates',
+      'geminiApiKey',
+      'remoteSelectorsUrl',
+      'remoteSelectorsMeta'
+    ]);
+
+    if (data.profileData) {
+      profileData = data.profileData;
+      el('profFooter').value = profileData.footer || '';
+      el('profName').value = profileData.name || '';
+      el('profPhone').value = profileData.phone || '';
+      el('profLine').value = profileData.line || '';
+      el('profCompany').value = profileData.company || '';
+    }
+
+    if (data.activeDraft) {
+      currentDraft = data.activeDraft;
+      if (currentDraft.folderName) {
+        el('folderStatus').textContent = `✅ 已自動還原上次物件「${currentDraft.folderName}」（${(currentDraft.images || []).length} 張照片）`;
+      }
+    }
+
+    propertyLibrary = Array.isArray(data.propertyLibrary) ? data.propertyLibrary : [];
+    savedGroups = Array.isArray(data.savedGroups) ? data.savedGroups : [];
+    groupPostLog = data.groupPostLog || {};
+    dailyStats = data.dailyStats || { dayKey: '', count: 0 };
+    rotationSettings = RotationCore.sanitizeOptions(data.rotationSettings || {});
+    if (Array.isArray(data.selectedRotationPropIds)) {
+      selectedRotationPropIds = new Set(data.selectedRotationPropIds);
+    }
+
+    if (data.customTemplates) {
+      customTemplates = data.customTemplates;
+      el('customOpenersInput').value = (customTemplates.openers || []).join('\n');
+      el('customClosersInput').value = (customTemplates.closers || []).join('\n');
+    }
+    if (data.geminiApiKey) el('geminiApiKey').value = data.geminiApiKey;
+    el('remoteSelectorsUrl').value = data.remoteSelectorsUrl || DEFAULT_REMOTE_SELECTORS_URL;
+    if (data.remoteSelectorsMeta) {
+      el('selectorsMetaText').textContent = `目前規則版本：v${data.remoteSelectorsMeta.version}（上次同步：${data.remoteSelectorsMeta.syncedAt}）`;
+    }
+
+    applySettingsToUI(rotationSettings);
+    syncDraftToUI();
+    renderPropertyLibrary();
+    renderGroupList();
+    renderRecords();
+    renderRotationState(data.rotationState || null);
+
+    if (data.maintState && data.maintState.running) {
+      el('maintControlBar').classList.remove('hidden');
+      el('maintStatusText').textContent = data.maintState.lastMessage || '';
+      el('btnStopMaint').disabled = false;
+    }
+  }
+
+  loadStorage();
+})();

@@ -1,0 +1,961 @@
+/**
+ * content.js (v3.0)
+ * 注入於 https://*.facebook.com/*
+ * 支援：
+ * 1. Marketplace 自動填表與發佈點擊記錄
+ * 2. 社團發文（含買賣型社團切換、首圖輪換與照片防重複微調、真半自動確認監聽）
+ * 3. C1 精準貼文網址捕捉（過濾置頂文）與待審核狀態辨識
+ * 4. A4 臉書風控／驗證警告即時偵測
+ * 5. B1 一鍵捲動掃描已加入 FB 社團清單
+ * 6. C2 貼文維護（編輯改價、留言推文／賀成交、刪除貼文）
+ */
+
+(() => {
+  if (window.__FB_TEAM_UPLOADER_LOADED__) return;
+  window.__FB_TEAM_UPLOADER_LOADED__ = true;
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const SELECTORS = () => window.FB_SELECTORS || window.FB_DEFAULT_SELECTORS;
+
+  function showToast(message, type = 'info') {
+    let container = document.getElementById('fb-team-uploader-toast');
+    if (!container) {
+      container = document.createElement('div');
+      container.id = 'fb-team-uploader-toast';
+      Object.assign(container.style, {
+        position: 'fixed',
+        top: '72px',
+        right: '20px',
+        zIndex: '999999',
+        maxWidth: '390px',
+        padding: '12px 16px',
+        borderRadius: '10px',
+        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+        fontSize: '14px',
+        fontWeight: '600',
+        lineHeight: '1.5',
+        boxShadow: '0 8px 24px rgba(0,0,0,0.25)',
+        transition: 'opacity 0.3s ease',
+        color: '#ffffff',
+        pointerEvents: 'none'
+      });
+      document.body.appendChild(container);
+    }
+    const bgMap = {
+      info: '#0a5c44',
+      success: '#0f766e',
+      warn: '#b45309',
+      error: '#b91c1c'
+    };
+    container.style.background = bgMap[type] || bgMap.info;
+    container.style.opacity = '1';
+    container.textContent = message;
+
+    clearTimeout(window.__FB_UPLOADER_TOAST_TIMER__);
+    window.__FB_UPLOADER_TOAST_TIMER__ = setTimeout(() => {
+      container.style.opacity = '0';
+    }, 7500);
+  }
+
+  // A4: 檢查頁面上或彈窗中是否出現臉書風控 / 限制 / 驗證提示
+  function checkPageForAnomaly() {
+    if (location.href.includes('/checkpoint/')) {
+      return '帳號進入臉書安全驗證頁面 (/checkpoint/)';
+    }
+    const keywords = SELECTORS().anomalyKeywords || [];
+    const dialogs = Array.from(document.querySelectorAll('div[role="dialog"]'));
+    const checkTargets = dialogs.map((d) => d.innerText || '');
+    checkTargets.push((document.body?.innerText || '').slice(0, 3500));
+
+    for (const txt of checkTargets) {
+      const lower = txt.toLowerCase();
+      for (const kw of keywords) {
+        if (kw && lower.includes(kw.toLowerCase())) {
+          return `偵測到臉書限制或驗證提示：「${kw}」`;
+        }
+      }
+    }
+    return null;
+  }
+
+  // 監聽 Marketplace「發佈」按鈕點擊，自動記錄該筆商品已發佈
+  document.addEventListener('click', (e) => {
+    if (!location.href.includes('/marketplace/create')) return;
+    const btn = e.target.closest('div[role="button"], button');
+    if (!btn) return;
+    const label = (btn.getAttribute('aria-label') || btn.innerText || '').trim();
+    if (label === '發佈' || label === 'Publish') {
+      const meta = window.__LAST_MP_PAYLOAD_META__ || {};
+      chrome.runtime.sendMessage({
+        type: 'RECORD_PUBLISHED_ITEM',
+        record: {
+          platform: 'marketplace',
+          title: meta.title || document.querySelector('input[type="text"]')?.value || 'Marketplace 房屋商品',
+          priceWan: meta.priceWan || '',
+          roadAddress: meta.roadAddress || '',
+          groupName: 'FB Marketplace（含同步社團）',
+          url: 'https://www.facebook.com/marketplace/you/selling'
+        }
+      }).catch(() => {});
+    }
+  }, true);
+
+  function setReactInputValue(el, value, blurAfter = true) {
+    if (!el || value === undefined || value === null || value === '') return false;
+    el.scrollIntoView({ behavior: 'instant', block: 'center' });
+    el.focus();
+    const proto = el.tagName === 'TEXTAREA'
+      ? window.HTMLTextAreaElement.prototype
+      : window.HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    if (setter) {
+      setter.call(el, String(value));
+    } else {
+      el.value = String(value);
+    }
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    if (blurAfter) {
+      el.dispatchEvent(new Event('blur', { bubbles: true }));
+    }
+    return true;
+  }
+
+  async function pasteTextToEditable(el, text) {
+    if (!el || !text) return false;
+    el.focus();
+    await sleep(150);
+    document.execCommand('selectAll', false, null);
+    document.execCommand('delete', false, null);
+    await sleep(100);
+
+    const dt = new DataTransfer();
+    dt.setData('text/plain', text);
+    const pasteEvent = new ClipboardEvent('paste', {
+      clipboardData: dt,
+      bubbles: true,
+      cancelable: true
+    });
+    el.dispatchEvent(pasteEvent);
+
+    await sleep(220);
+    if (!el.innerText || el.innerText.trim().length < 2) {
+      document.execCommand('insertText', false, text);
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text }));
+    }
+    return true;
+  }
+
+  function findFileInput(root = document) {
+    for (const sel of SELECTORS().fileInput) {
+      const inputs = Array.from(root.querySelectorAll(sel));
+      if (inputs.length > 0) return inputs[inputs.length - 1];
+    }
+    return null;
+  }
+
+  // A5: 首圖輪換排序
+  function reorderCoverImages(imageList, coverOffset = 0) {
+    if (!Array.isArray(imageList) || imageList.length <= 1 || !coverOffset) {
+      return imageList || [];
+    }
+    const idx = coverOffset % Math.min(3, imageList.length);
+    if (idx === 0) return imageList;
+    const copy = imageList.slice();
+    const [picked] = copy.splice(idx, 1);
+    copy.unshift(picked);
+    return copy;
+  }
+
+  // A5: 離屏 Canvas 對圖片右下角 1px 做 ±1 RGB 微調 + 隨機 JPEG 品質，避開臉書重複圖片指紋
+  function mutateImageBlobForAntiDup(dataUrl) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = async () => {
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = img.width || 1;
+          canvas.height = img.height || 1;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0);
+          const x = Math.max(0, canvas.width - 1);
+          const y = Math.max(0, canvas.height - 1);
+          const pixel = ctx.getImageData(x, y, 1, 1);
+          const delta = Math.random() > 0.5 ? 1 : -1;
+          pixel.data[0] = Math.min(255, Math.max(0, pixel.data[0] + delta));
+          pixel.data[1] = Math.min(255, Math.max(0, pixel.data[1] - delta));
+          ctx.putImageData(pixel, x, y);
+          const q = 0.81 + Math.random() * 0.04;
+          canvas.toBlob((blob) => {
+            if (blob) return resolve(blob);
+            fetch(dataUrl).then((r) => r.blob()).then(resolve);
+          }, 'image/jpeg', q);
+        } catch {
+          const res = await fetch(dataUrl);
+          resolve(await res.blob());
+        }
+      };
+      img.onerror = async () => {
+        const res = await fetch(dataUrl);
+        resolve(await res.blob());
+      };
+      img.src = dataUrl;
+    });
+  }
+
+  async function uploadImagesToFB(imageList, root = document, options = {}) {
+    if (!imageList || imageList.length === 0) return { uploaded: 0 };
+
+    const fileInput = findFileInput(root);
+    if (!fileInput) {
+      throw new Error('找不到圖片上傳欄位，請確認目前停留在發文或上架頁面。');
+    }
+
+    const ordered = reorderCoverImages(imageList, options.coverOffset || 0);
+    const dt = new DataTransfer();
+
+    for (let i = 0; i < ordered.length; i++) {
+      const img = ordered[i];
+      let blob;
+      if (options.antiDupImage) {
+        blob = await mutateImageBlobForAntiDup(img.dataUrl);
+      } else {
+        const res = await fetch(img.dataUrl);
+        blob = await res.blob();
+      }
+      const extName = options.antiDupImage ? img.name.replace(/\.[^.]+$/, '') + '.jpg' : img.name;
+      const file = new File([blob], extName, { type: blob.type || img.type || 'image/jpeg' });
+      dt.items.add(file);
+    }
+
+    fileInput.files = dt.files;
+    fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+    return { uploaded: ordered.length };
+  }
+
+  function findMarketplaceInputByLabels(labelKeywords) {
+    const labels = Array.from(document.querySelectorAll('label'));
+    for (const label of labels) {
+      const text = (label.innerText || label.getAttribute('aria-label') || '').trim();
+      if (labelKeywords.some((kw) => text === kw || text.startsWith(kw))) {
+        const field = label.querySelector('input:not([type="file"]):not([type="hidden"]), textarea');
+        if (field) return field;
+      }
+    }
+
+    const fields = Array.from(document.querySelectorAll('input:not([type="file"]):not([type="hidden"]), textarea'));
+    for (const field of fields) {
+      const aria = (field.getAttribute('aria-label') || '').trim();
+      const ph = (field.getAttribute('placeholder') || '').trim();
+      if (labelKeywords.some((kw) => aria === kw || aria.includes(kw) || ph.includes(kw))) {
+        return field;
+      }
+    }
+    return null;
+  }
+
+  async function selectDropdownOption(labelKeywords, optionKeywords) {
+    const triggers = Array.from(document.querySelectorAll('label[role="combobox"], div[role="combobox"], label, div[role="button"]'));
+    const target = triggers.find((el) => {
+      const txt = (el.getAttribute('aria-label') || el.innerText || '').trim();
+      if (!txt || txt.length > 40) return false;
+      return labelKeywords.some((kw) => txt === kw || txt.startsWith(kw));
+    });
+    if (!target) return false;
+
+    const currentTxt = (target.innerText || '').trim();
+    if (optionKeywords.some((opt) => currentTxt.includes(opt))) {
+      return true;
+    }
+
+    target.scrollIntoView({ behavior: 'instant', block: 'center' });
+    target.click();
+    await sleep(600);
+
+    const options = Array.from(document.querySelectorAll('div[role="option"], div[role="menuitem"], div[role="menuitemradio"], span'));
+    const match = options.find((opt) => {
+      const rect = opt.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return false;
+      const txt = (opt.innerText || '').trim();
+      return optionKeywords.includes(txt);
+    });
+
+    if (match) {
+      match.click();
+      await sleep(500);
+      return true;
+    }
+    return false;
+  }
+
+  async function ensureMoreDetailsExpanded() {
+    let descEl = findMarketplaceInputByLabels(SELECTORS().marketplaceFieldLabels.description);
+    if (descEl) return descEl;
+
+    const buttons = Array.from(document.querySelectorAll('div[role="button"], span'));
+    const moreBtn = buttons.find((el) => {
+      const txt = (el.innerText || '').trim();
+      return SELECTORS().moreDetailsLabels.some((kw) => txt === kw || txt.startsWith(kw));
+    });
+    if (moreBtn) {
+      moreBtn.scrollIntoView({ behavior: 'instant', block: 'center' });
+      moreBtn.click();
+      await sleep(600);
+    }
+
+    descEl = findMarketplaceInputByLabels(SELECTORS().marketplaceFieldLabels.description);
+    if (!descEl) {
+      const textareas = Array.from(document.querySelectorAll('textarea'));
+      if (textareas.length > 0) descEl = textareas[0];
+    }
+    return descEl;
+  }
+
+  async function waitForMarketplaceForm(maxWaitMs = 10000) {
+    const start = Date.now();
+    while (Date.now() - start < maxWaitMs) {
+      if (findFileInput(document) && document.querySelectorAll('label').length >= 3) {
+        return true;
+      }
+      await sleep(400);
+    }
+    return Boolean(findFileInput(document));
+  }
+
+  async function fillLocationAndSelectSuggestion(locEl, locationText) {
+    setReactInputValue(locEl, locationText, false);
+    await sleep(1100);
+
+    for (const sel of SELECTORS().locationDropdownOptions) {
+      const opts = Array.from(document.querySelectorAll(sel)).filter((o) => {
+        const rect = o.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0 && (o.innerText || '').trim().length > 0;
+      });
+      if (opts.length > 0) {
+        opts[0].click();
+        await sleep(300);
+        return true;
+      }
+    }
+    locEl.dispatchEvent(new Event('blur', { bubbles: true }));
+    return false;
+  }
+
+  async function handleFillMarketplace(payload) {
+    const anomaly = checkPageForAnomaly();
+    if (anomaly) {
+      showToast(`🛑 ${anomaly}`, 'error');
+      return { ok: false, anomaly: true, error: anomaly };
+    }
+
+    showToast('⏳ 正在等待 Marketplace 表單載入...', 'info');
+    await waitForMarketplaceForm(10000);
+
+    const filled = [];
+    const { parsed, fullText, images, mode } = payload;
+
+    window.__LAST_MP_PAYLOAD_META__ = {
+      title: parsed.title,
+      priceWan: parsed.priceWan || (parsed.price ? String(Math.round(Number(parsed.price) / 10000)) : ''),
+      roadAddress: parsed.roadAddress || parsed.location || ''
+    };
+
+    const fieldMap = mode === 'rental'
+      ? [
+          { key: 'bedrooms', val: parsed.bedrooms, name: '臥房數' },
+          { key: 'bathrooms', val: parsed.bathrooms, name: '衛浴數' },
+          { key: 'price', val: parsed.price, name: '價格' },
+          { key: 'area', val: parsed.area, name: '坪數' }
+        ]
+      : [
+          { key: 'title', val: parsed.title, name: '標題' },
+          { key: 'price', val: parsed.price, name: '價格' }
+        ];
+
+    for (const item of fieldMap) {
+      if (!item.val) continue;
+      const el = findMarketplaceInputByLabels(SELECTORS().marketplaceFieldLabels[item.key]);
+      if (el) {
+        setReactInputValue(el, item.val);
+        filled.push(item.name);
+        await sleep(200);
+      }
+    }
+
+    if (mode !== 'rental') {
+      const catOk = await selectDropdownOption(
+        SELECTORS().marketplaceDropdowns.categoryLabel,
+        SELECTORS().marketplaceDropdowns.categoryDefaultOption
+      );
+      if (catOk) filled.push('類別(其他商品)');
+
+      const condOk = await selectDropdownOption(
+        SELECTORS().marketplaceDropdowns.conditionLabel,
+        SELECTORS().marketplaceDropdowns.conditionDefaultOption
+      );
+      if (condOk) filled.push('狀況(全新)');
+    }
+
+    if (fullText) {
+      const descEl = await ensureMoreDetailsExpanded();
+      if (descEl) {
+        setReactInputValue(descEl, fullText);
+        filled.push('說明');
+        await sleep(250);
+      }
+    }
+
+    if (parsed.location) {
+      const locEl = findMarketplaceInputByLabels(SELECTORS().marketplaceFieldLabels.location);
+      if (locEl) {
+        const picked = await fillLocationAndSelectSuggestion(locEl, parsed.location);
+        filled.push(picked ? '地點(已選建議)' : '地點(行政區)');
+      }
+    }
+
+    let imgCount = 0;
+    if (images && images.length > 0) {
+      try {
+        const res = await uploadImagesToFB(images, document, { antiDupImage: false, coverOffset: 0 });
+        imgCount = res.uploaded;
+      } catch (e) {
+        showToast(`⚠️ 已填欄位（${filled.join('、')}），但圖片上傳失敗：${e.message}`, 'warn');
+        return { ok: true, filled, imgCount: 0, warning: e.message };
+      }
+    }
+
+    showToast(`✅ 全部填入完成（${filled.join('、')}）＋ ${imgCount} 張照片！請檢查後手動按「下一步 / 發佈」。`, 'success');
+    return { ok: true, filled, imgCount };
+  }
+
+  // A6: 支援買賣型社團切換「展開討論」並開啟發文視窗
+  async function ensureGroupComposerOpen() {
+    let textbox = document.querySelector(SELECTORS().groupDialogTextbox[0]);
+    if (textbox) return textbox;
+
+    // 若遇到買賣型社團（有「展開討論 / Start discussion」按鈕），先點切換
+    const tabLabels = SELECTORS().buySellDiscussionTabs || [];
+    const discCandidates = Array.from(document.querySelectorAll('div[role="button"], a[role="tab"], span'));
+    for (const el of discCandidates) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      const txt = (el.innerText || el.getAttribute('aria-label') || '').trim();
+      if (!txt || txt.length > 20) continue;
+      if (tabLabels.some((kw) => txt === kw)) {
+        el.click();
+        await sleep(700);
+        break;
+      }
+    }
+
+    textbox = document.querySelector(SELECTORS().groupDialogTextbox[0]);
+    if (textbox) return textbox;
+
+    const candidates = Array.from(document.querySelectorAll('div[role="button"], span'));
+    for (const el of candidates) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      const txt = (el.innerText || el.getAttribute('aria-label') || '').trim();
+      if (!txt || txt.length > 35) continue;
+      if (SELECTORS().groupComposerTriggers.some((kw) => txt.includes(kw))) {
+        el.click();
+        break;
+      }
+    }
+
+    for (let i = 0; i < 24; i++) {
+      await sleep(250);
+      textbox = document.querySelector(SELECTORS().groupDialogTextbox[0]);
+      if (textbox) return textbox;
+    }
+
+    return document.querySelector(SELECTORS().groupDialogTextbox[1]);
+  }
+
+  // C1: 精準捕捉剛發佈的貼文網址（排除置頂貼文＋辨識待審核狀態）
+  function findLatestPublishedPostResult(titleText, roadAddress) {
+    const groupBaseUrl = location.href.split('?')[0].replace(/\/+$/, '') + '/';
+    const bodySnippet = (document.body?.innerText || '').slice(0, 3500).toLowerCase();
+    const pendingKeywords = SELECTORS().pendingApprovalKeywords || [];
+
+    for (const kw of pendingKeywords) {
+      if (kw && bodySnippet.includes(kw.toLowerCase())) {
+        return { postUrl: groupBaseUrl, postStatus: 'pending', urlUncertain: false };
+      }
+    }
+
+    const pinnedKeywords = SELECTORS().pinnedPostKeywords || [];
+    const matchHints = [];
+    if (titleText && titleText.trim().length >= 4) matchHints.push(titleText.trim().slice(0, 14));
+    if (roadAddress && roadAddress.trim().length >= 4) matchHints.push(roadAddress.trim().slice(0, 12));
+
+    const articles = Array.from(document.querySelectorAll('div[role="article"]'));
+    for (const art of articles) {
+      const artText = art.innerText || '';
+      if (!artText) continue;
+
+      // 明確跳過置頂 / 精選貼文
+      if (pinnedKeywords.some((kw) => artText.slice(0, 160).includes(kw))) {
+        continue;
+      }
+
+      const matched = matchHints.some((hint) => artText.includes(hint));
+      if (!matched) continue;
+
+      const link = art.querySelector('a[href*="/posts/"], a[href*="/permalink/"], a[href*="multi_permalinks="]');
+      if (link && link.href && link.href.includes('facebook.com')) {
+        return {
+          postUrl: link.href.split('?')[0],
+          postStatus: 'active',
+          urlUncertain: false
+        };
+      }
+    }
+
+    return {
+      postUrl: groupBaseUrl,
+      postStatus: 'active',
+      urlUncertain: true
+    };
+  }
+
+  // A6: 真半自動模式監聽器 — 偵測夥伴點擊「發佈」或關閉彈窗後通知背景繼續輪播
+  function watchManualGroupPublish(taskMeta) {
+    if (window.__FB_MANUAL_WATCHER_CLEANUP__) {
+      window.__FB_MANUAL_WATCHER_CLEANUP__();
+    }
+
+    let settled = false;
+    let pollTimer = null;
+
+    const cleanup = () => {
+      document.removeEventListener('click', onClick, true);
+      if (pollTimer) clearInterval(pollTimer);
+      window.__FB_MANUAL_WATCHER_CLEANUP__ = null;
+    };
+    window.__FB_MANUAL_WATCHER_CLEANUP__ = cleanup;
+
+    const finish = async (reason) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      await sleep(3200);
+      const anomaly = checkPageForAnomaly();
+      if (anomaly) {
+        chrome.runtime.sendMessage({
+          type: 'MANUAL_POST_DONE',
+          taskId: taskMeta.taskId,
+          anomaly: true,
+          error: anomaly
+        }).catch(() => {});
+        return;
+      }
+      const res = findLatestPublishedPostResult(taskMeta.title, taskMeta.roadAddress);
+      showToast(
+        res.postStatus === 'pending'
+          ? '⏳ 貼文已送出等待管理員審核，外掛已自動記錄並準備下一個社團'
+          : `🚀 已記錄社團貼文（${reason}），準備安全冷卻倒數...`,
+        'success'
+      );
+      chrome.runtime.sendMessage({
+        type: 'MANUAL_POST_DONE',
+        taskId: taskMeta.taskId,
+        postUrl: res.postUrl,
+        postStatus: res.postStatus,
+        urlUncertain: res.urlUncertain,
+        groupName: taskMeta.groupName
+      }).catch(() => {});
+    };
+
+    const onClick = (e) => {
+      const btn = e.target.closest('div[role="button"], button');
+      if (!btn) return;
+      const inDialog = btn.closest('div[role="dialog"]');
+      if (!inDialog) return;
+      const label = (btn.getAttribute('aria-label') || btn.innerText || '').trim();
+      if (SELECTORS().groupPostButtonLabels.includes(label)) {
+        finish('偵測到手動發佈');
+      }
+    };
+    document.addEventListener('click', onClick, true);
+
+    // 備援輪詢：若發文彈窗已消失，表示可能已完成送出
+    let hadDialog = Boolean(document.querySelector(SELECTORS().groupDialogTextbox[0]));
+    pollTimer = setInterval(() => {
+      const hasDialogNow = Boolean(document.querySelector(SELECTORS().groupDialogTextbox[0]));
+      if (hadDialog && !hasDialogNow) {
+        finish('貼文已送出');
+      }
+      hadDialog = hasDialogNow;
+    }, 1000);
+  }
+
+  async function handleFillGroupPost(payload) {
+    const preAnomaly = checkPageForAnomaly();
+    if (preAnomaly) {
+      showToast(`🛑 ${preAnomaly}`, 'error');
+      return { ok: false, anomaly: true, error: preAnomaly };
+    }
+
+    showToast('⏳ 正在開啟社團發文框並填入圖文...', 'info');
+    const textbox = await ensureGroupComposerOpen();
+    if (!textbox) {
+      const afterAnomaly = checkPageForAnomaly();
+      if (afterAnomaly) {
+        showToast(`🛑 ${afterAnomaly}`, 'error');
+        return { ok: false, anomaly: true, error: afterAnomaly };
+      }
+      const msg = '找不到社團發文輸入框，請確認您已加入此社團或未被禁言。';
+      showToast(`❌ ${msg}`, 'error');
+      throw new Error(msg);
+    }
+
+    await pasteTextToEditable(textbox, payload.fullText);
+    await sleep(450);
+
+    let imgCount = 0;
+    if (payload.images && payload.images.length > 0) {
+      const dialogRoot = textbox.closest('div[role="dialog"]') || document;
+      const res = await uploadImagesToFB(payload.images, dialogRoot, {
+        antiDupImage: payload.antiDupImage !== false,
+        coverOffset: payload.coverOffset || 0
+      });
+      imgCount = res.uploaded;
+      await sleep(1800);
+    }
+
+    const groupTitle = (document.title || '').replace(/\s*\|\s*Facebook.*$/i, '').trim() || 'FB 社團';
+
+    if (payload.autoSubmit) {
+      const dialogRoot = textbox.closest('div[role="dialog"]') || document;
+      const buttons = Array.from(dialogRoot.querySelectorAll('div[role="button"], button'));
+      const postBtn = buttons.find((btn) => {
+        const label = (btn.getAttribute('aria-label') || btn.innerText || '').trim();
+        return SELECTORS().groupPostButtonLabels.includes(label) && btn.getAttribute('aria-disabled') !== 'true';
+      });
+      if (postBtn) {
+        postBtn.click();
+        await sleep(3600);
+
+        const postAnomaly = checkPageForAnomaly();
+        if (postAnomaly) {
+          showToast(`🛑 ${postAnomaly}`, 'error');
+          return { ok: false, anomaly: true, error: postAnomaly };
+        }
+
+        const cap = findLatestPublishedPostResult(payload.parsed?.title, payload.parsed?.roadAddress || payload.parsed?.location);
+        showToast(
+          cap.postStatus === 'pending'
+            ? `⏳ 已送出至社團，目前等待管理員審核（${imgCount} 張照片）`
+            : `🚀 已自動送出社團貼文（含 ${imgCount} 張照片）！`,
+          'success'
+        );
+        return {
+          ok: true,
+          submitted: true,
+          imgCount,
+          postUrl: cap.postUrl,
+          postStatus: cap.postStatus,
+          urlUncertain: cap.urlUncertain,
+          groupName: groupTitle
+        };
+      }
+
+      showToast(`⚠️ 圖文已填入（${imgCount} 張照），但找不到可點擊的「發佈」按鈕，轉為待手動送出。`, 'warn');
+    }
+
+    if (payload.watchManual) {
+      watchManualGroupPublish({
+        taskId: payload.taskId,
+        title: payload.parsed?.title || '',
+        roadAddress: payload.parsed?.roadAddress || payload.parsed?.location || '',
+        groupName: payload.groupName || groupTitle
+      });
+      showToast(`✋ 圖文與 ${imgCount} 張照片已填入，請檢查後按「發佈」（按完外掛會自動接續輪播）`, 'info');
+    } else {
+      showToast(`✅ 社團文案與 ${imgCount} 張照片已填入，請確認後按「發佈」！`, 'success');
+    }
+
+    return {
+      ok: true,
+      submitted: false,
+      waitingManual: Boolean(payload.watchManual),
+      imgCount,
+      postUrl: location.href.split('?')[0].replace(/\/+$/, '') + '/',
+      postStatus: 'active',
+      groupName: groupTitle
+    };
+  }
+
+  // B1: 一鍵捲動掃描目前分頁（https://www.facebook.com/groups/joins/）已加入的所有社團
+  async function handleScanJoinedGroups() {
+    const anomaly = checkPageForAnomaly();
+    if (anomaly) {
+      return { ok: false, anomaly: true, error: anomaly };
+    }
+
+    const excludePaths = SELECTORS().joinedGroupsExcludePaths || [];
+    const collected = new Map();
+
+    const extractVisibleGroups = () => {
+      const root = document.querySelector('div[role="main"]') || document.body;
+      const anchors = Array.from(root.querySelectorAll('a[href*="/groups/"]'));
+
+      for (const a of anchors) {
+        const rawHref = a.getAttribute('href') || a.href || '';
+        let fullUrl;
+        try {
+          fullUrl = new URL(rawHref, location.origin);
+        } catch {
+          continue;
+        }
+        if (!fullUrl.hostname.includes('facebook.com')) continue;
+
+        const pathOnly = fullUrl.pathname.replace(/\/+$/, '');
+        if (!pathOnly.startsWith('/groups/')) continue;
+
+        const segments = pathOnly.split('/').filter(Boolean); // ['groups', '<slug>', ...]
+        if (segments.length !== 2) continue;
+
+        const slug = segments[1];
+        if (!slug || excludePaths.some((ex) => pathOnly.toLowerCase().includes(ex.toLowerCase()))) {
+          continue;
+        }
+
+        const cleanUrl = `https://www.facebook.com/groups/${slug}/`;
+        let name = (a.innerText || a.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+        // 清理「查看社團」或成員數雜訊
+        name = name.replace(/^(查看社團|檢視社團|View group)\s*/i, '').trim();
+        if (!name || name.length < 2 || /^(查看社團|檢視社團|View group|加入|已加入)$/i.test(name)) {
+          continue;
+        }
+        // 取第一行通常就是社團名稱
+        name = name.split('\n')[0].trim();
+        if (name.length > 60) name = name.slice(0, 60);
+
+        if (!collected.has(cleanUrl)) {
+          collected.set(cleanUrl, { name, url: cleanUrl });
+        }
+      }
+    };
+
+    showToast('🔍 正在掃描您已加入的 FB 社團清單，請稍候...', 'info');
+    let noNewRounds = 0;
+    let prevCount = 0;
+
+    for (let round = 0; round < 16; round++) {
+      extractVisibleGroups();
+      const curCount = collected.size;
+      showToast(`🔍 掃描社團中（第 ${round + 1} 輪）... 已找到 ${curCount} 個社團`, 'info');
+
+      if (curCount === prevCount && round >= 2) {
+        noNewRounds++;
+        if (noNewRounds >= 2) break;
+      } else {
+        noNewRounds = 0;
+      }
+      prevCount = curCount;
+
+      window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
+      await sleep(1150);
+    }
+
+    extractVisibleGroups();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+
+    const groups = Array.from(collected.values());
+    showToast(`✅ 掃描完成！共找到 ${groups.length} 個已加入社團（預設未勾選，請到側邊欄挑選要發的社團）`, 'success');
+    return { ok: true, groups };
+  }
+
+  // --- C2: 單篇社團貼文管理（編輯內文、留言推文／賀成交、刪除貼文） ---
+  async function openPostActionMenu() {
+    const triggers = Array.from(document.querySelectorAll('div[role="button"][aria-label], button[aria-label]'));
+    const moreBtn = triggers.find((el) => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return false;
+      const aria = (el.getAttribute('aria-label') || '').trim();
+      return SELECTORS().postMoreButtonLabels.some((kw) => aria.includes(kw));
+    });
+    if (!moreBtn) {
+      throw new Error('找不到貼文右上角的「•••」動作選單（可能貼文已刪除或尚未通過社團審核）');
+    }
+    moreBtn.scrollIntoView({ behavior: 'instant', block: 'center' });
+    moreBtn.click();
+    await sleep(700);
+  }
+
+  function clickMenuItemByLabels(labels) {
+    const items = Array.from(document.querySelectorAll('div[role="menuitem"], div[role="menuitemradio"], span'));
+    const target = items.find((el) => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return false;
+      const txt = (el.innerText || '').trim();
+      return labels.includes(txt);
+    });
+    if (target) {
+      target.click();
+      return true;
+    }
+    return false;
+  }
+
+  async function handleEditPost(payload) {
+    const anomaly = checkPageForAnomaly();
+    if (anomaly) return { ok: false, anomaly: true, error: anomaly };
+
+    showToast('⏳ 正在開啟貼文編輯視窗...', 'info');
+    await openPostActionMenu();
+
+    const clickedEdit = clickMenuItemByLabels(SELECTORS().editPostMenuLabels);
+    if (!clickedEdit) {
+      throw new Error('此社團不允許編輯已發佈的貼文（選單中無「編輯貼文」）');
+    }
+    await sleep(1200);
+
+    const textbox = document.querySelector(SELECTORS().groupDialogTextbox[0]) || document.querySelector(SELECTORS().groupDialogTextbox[1]);
+    if (!textbox) {
+      throw new Error('找不到編輯貼文文字框');
+    }
+
+    let finalText = payload.newFullText || '';
+    if (!finalText && payload.oldPrice && payload.newPrice) {
+      const currentContent = textbox.innerText || '';
+      finalText = currentContent.split(payload.oldPrice).join(payload.newPrice);
+    }
+
+    if (!finalText) {
+      throw new Error('沒有可更新的貼文內容');
+    }
+
+    await pasteTextToEditable(textbox, finalText);
+    await sleep(500);
+
+    const dialogRoot = textbox.closest('div[role="dialog"]') || document;
+    const buttons = Array.from(dialogRoot.querySelectorAll('div[role="button"], button'));
+    const saveBtn = buttons.find((btn) => {
+      const label = (btn.getAttribute('aria-label') || btn.innerText || '').trim();
+      return SELECTORS().saveEditButtonLabels.includes(label) && btn.getAttribute('aria-disabled') !== 'true';
+    });
+
+    if (!saveBtn) {
+      throw new Error('找不到「儲存」按鈕，請手動按下儲存');
+    }
+    saveBtn.click();
+    await sleep(1500);
+    showToast('✅ 已更新社團貼文價格與內容！', 'success');
+    return { ok: true };
+  }
+
+  async function handleCommentPost(payload) {
+    const anomaly = checkPageForAnomaly();
+    if (anomaly) return { ok: false, anomaly: true, error: anomaly };
+
+    showToast('⏳ 正在留言推文／通知...', 'info');
+    let commentBox = Array.from(document.querySelectorAll('div[role="textbox"][contenteditable="true"]')).find((el) => {
+      const aria = (el.getAttribute('aria-label') || '').trim();
+      return SELECTORS().commentBoxLabels.some((kw) => aria.includes(kw));
+    });
+
+    if (!commentBox) {
+      const commentBtns = Array.from(document.querySelectorAll('div[role="button"], span'));
+      const btn = commentBtns.find((el) => (el.innerText || '').trim() === '留言' || (el.getAttribute('aria-label') || '').includes('留言'));
+      if (btn) {
+        btn.click();
+        await sleep(700);
+      }
+      commentBox = Array.from(document.querySelectorAll('div[role="textbox"][contenteditable="true"]')).find((el) => {
+        const aria = (el.getAttribute('aria-label') || '').trim();
+        return SELECTORS().commentBoxLabels.some((kw) => aria.includes(kw));
+      });
+    }
+
+    if (!commentBox) {
+      throw new Error('找不到留言輸入框（可能貼文已關閉留言功能）');
+    }
+
+    await pasteTextToEditable(commentBox, payload.commentText);
+    await sleep(400);
+
+    commentBox.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Enter',
+      code: 'Enter',
+      keyCode: 13,
+      which: 13,
+      bubbles: true,
+      cancelable: true
+    }));
+    await sleep(1500);
+    showToast('✅ 已送出留言！', 'success');
+    return { ok: true };
+  }
+
+  async function handleDeletePost() {
+    const anomaly = checkPageForAnomaly();
+    if (anomaly) return { ok: false, anomaly: true, error: anomaly };
+
+    showToast('⏳ 正在刪除社團貼文...', 'info');
+    await openPostActionMenu();
+
+    const clickedDel = clickMenuItemByLabels(SELECTORS().deletePostMenuLabels);
+    if (!clickedDel) {
+      throw new Error('找不到「刪除貼文」選項');
+    }
+    await sleep(800);
+
+    const dialogBtns = Array.from(document.querySelectorAll('div[role="dialog"] div[role="button"], div[role="dialog"] button'));
+    const confirmBtn = dialogBtns.find((btn) => {
+      const label = (btn.getAttribute('aria-label') || btn.innerText || '').trim();
+      return SELECTORS().confirmDeleteButtonLabels.includes(label);
+    });
+    if (confirmBtn) {
+      confirmBtn.click();
+      await sleep(1600);
+    }
+    showToast('🗑️ 已刪除此篇社團貼文！', 'success');
+    return { ok: true };
+  }
+
+  chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+    if (request.action === 'PING') {
+      sendResponse({ ok: true });
+      return false;
+    }
+    if (request.action === 'FILL_MARKETPLACE') {
+      handleFillMarketplace(request.payload)
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, error: err.message }));
+      return true;
+    }
+    if (request.action === 'FILL_GROUP_POST') {
+      handleFillGroupPost(request.payload)
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, error: err.message }));
+      return true;
+    }
+    if (request.action === 'SCAN_JOINED_GROUPS') {
+      handleScanJoinedGroups()
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, error: err.message }));
+      return true;
+    }
+    if (request.action === 'EDIT_POST') {
+      handleEditPost(request.payload)
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, error: err.message }));
+      return true;
+    }
+    if (request.action === 'COMMENT_POST') {
+      handleCommentPost(request.payload)
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, error: err.message }));
+      return true;
+    }
+    if (request.action === 'DELETE_POST') {
+      handleDeletePost()
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, error: err.message }));
+      return true;
+    }
+  });
+})();

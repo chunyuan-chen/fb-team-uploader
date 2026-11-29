@@ -1,0 +1,158 @@
+/**
+ * selectors.js (v3.0)
+ * 集中管理 Facebook 繁體中文 / 英文介面選擇器，並支援從 chrome.storage.local 載入遠端更新規則（C3）。
+ */
+(() => {
+  const DEFAULT_SELECTORS = {
+    version: '3.0.0',
+    updatedAt: '2026-11-29',
+    fileInput: [
+      'input[type="file"][accept*="image"]',
+      'input[type="file"][multiple]',
+      'input[type="file"]'
+    ],
+    groupComposerTriggers: [
+      '留個言吧',
+      '建立公開貼文',
+      '在想些什麼',
+      '撰寫貼文',
+      'Write something',
+      'Create a public post',
+      'Start a discussion'
+    ],
+    buySellDiscussionTabs: [
+      '展開討論',
+      '討論',
+      'Start discussion',
+      'Discussion'
+    ],
+    groupDialogTextbox: [
+      'div[role="dialog"] div[role="textbox"][contenteditable="true"]',
+      'div[role="textbox"][contenteditable="true"]'
+    ],
+    groupPostButtonLabels: ['發佈', '張貼', 'Post'],
+    marketplaceDropdowns: {
+      categoryLabel: ['類別', 'Category'],
+      categoryDefaultOption: ['其他商品', '其他', 'Miscellaneous'],
+      conditionLabel: ['狀況', 'Condition'],
+      conditionDefaultOption: ['全新', 'New']
+    },
+    moreDetailsLabels: ['更多詳情', 'More details'],
+    marketplaceFieldLabels: {
+      title: ['標題', '商品標題', 'Title'],
+      price: ['價格', '價格 (每月)', 'Price', '每月租金'],
+      description: [
+        '說明',
+        '商品說明',
+        '物件說明',
+        '物業說明',
+        '房地產說明',
+        '出租說明',
+        '詳細說明',
+        'Description',
+        'Property description'
+      ],
+      location: ['地點', '位置', '出租地點', '物業地址', '地址', 'Location', 'Property address'],
+      bedrooms: ['臥房數量', '臥房', '臥室數量', '臥室', '臥室數', '房數', 'Bedrooms', 'Number of bedrooms'],
+      bathrooms: ['衛浴數量', '衛浴', '衛浴數', '衛數', 'Bathrooms', 'Number of bathrooms'],
+      area: ['坪數', '平方英尺', '面積', '物業平方英尺', 'Square feet', 'Property square feet']
+    },
+    locationDropdownOptions: [
+      'ul[role="listbox"] li[role="option"]',
+      'div[role="listbox"] div[role="option"]',
+      'ul[role="listbox"] li',
+      'div[role="option"]'
+    ],
+    postMoreButtonLabels: ['可對此貼文採取的動作', 'Actions for this post', '更多選項', 'More options'],
+    editPostMenuLabels: ['編輯貼文', 'Edit post', '編輯商品資訊'],
+    deletePostMenuLabels: ['刪除貼文', 'Delete post', '移至垃圾桶', 'Move to trash'],
+    confirmDeleteButtonLabels: ['刪除', 'Delete', '移至垃圾桶', 'Move'],
+    saveEditButtonLabels: ['儲存', 'Save', '完成', 'Done'],
+    commentBoxLabels: ['留言', '留個言', '撰寫公開留言', 'Write a comment', 'Write a public comment'],
+    pendingApprovalKeywords: [
+      '您的貼文已送出',
+      '等待管理員審核',
+      '正在等待審核',
+      '待審核',
+      '貼文需經過審核',
+      'pending approval',
+      'submitted for approval',
+      'needs admin approval'
+    ],
+    pinnedPostKeywords: [
+      '置頂貼文',
+      '已置頂',
+      '精選貼文',
+      'Pinned post',
+      'Featured'
+    ],
+    anomalyKeywords: [
+      '您目前暫時無法使用此功能',
+      '暫時受到限制',
+      '暫時無法在社團發文',
+      '您的帳號已受到限制',
+      '暫時禁止',
+      '操作過於頻繁',
+      '請驗證您的身分',
+      '確認您不是機器人',
+      '安全性檢查',
+      "You're Temporarily Blocked",
+      'temporarily restricted',
+      'temporarily blocked',
+      'suspicious activity',
+      'security check'
+    ],
+    joinedGroupsExcludePaths: [
+      '/groups/feed',
+      '/groups/discover',
+      '/groups/joins',
+      '/groups/create',
+      '/groups/notifications',
+      '/groups/search',
+      '/groups/categories',
+      '/posts/',
+      '/permalink/',
+      '/members',
+      '/events',
+      '/media',
+      '/files'
+    ]
+  };
+
+  function mergeSelectors(base, override) {
+    if (!override || typeof override !== 'object') return { ...base };
+    const merged = { ...base, ...override };
+    if (base.marketplaceDropdowns || override.marketplaceDropdowns) {
+      merged.marketplaceDropdowns = {
+        ...(base.marketplaceDropdowns || {}),
+        ...(override.marketplaceDropdowns || {})
+      };
+    }
+    if (base.marketplaceFieldLabels || override.marketplaceFieldLabels) {
+      merged.marketplaceFieldLabels = {
+        ...(base.marketplaceFieldLabels || {}),
+        ...(override.marketplaceFieldLabels || {})
+      };
+    }
+    return merged;
+  }
+
+  if (typeof window !== 'undefined') {
+    window.FB_DEFAULT_SELECTORS = DEFAULT_SELECTORS;
+    window.FB_SELECTORS = mergeSelectors(DEFAULT_SELECTORS, null);
+
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      chrome.storage.local.get(['remoteSelectors'], (res) => {
+        if (res && res.remoteSelectors) {
+          window.FB_SELECTORS = mergeSelectors(DEFAULT_SELECTORS, res.remoteSelectors);
+        }
+      });
+
+      chrome.storage.onChanged.addListener((changes, areaName) => {
+        if (areaName === 'local' && changes.remoteSelectors) {
+          window.FB_SELECTORS = mergeSelectors(DEFAULT_SELECTORS, changes.remoteSelectors.newValue);
+        }
+      });
+    }
+  }
+})();

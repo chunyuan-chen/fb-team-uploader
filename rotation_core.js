@@ -1,0 +1,432 @@
+/**
+ * rotation_core.js (v3.0)
+ * 輪播排程、多物件交錯分配、臉書風控護欄、7天到期刪舊文與防重複文案純邏輯模組
+ * 同時相容 Chrome Manifest V3 Service Worker (importScripts) 與本機 JS 單元測試
+ */
+(function (root) {
+  const SAFETY_PRESETS = {
+    steady: {
+      id: 'steady',
+      label: '🛡️ 穩健全日模式（推薦，對標 EZup 安全節奏）',
+      minDelayMin: 25,
+      maxDelayMin: 45
+    },
+    quick: {
+      id: 'quick',
+      label: '⚡ 輕量快速模式（建議 ≤ 5 個社團）',
+      minDelayMin: 3,
+      maxDelayMin: 6
+    },
+    custom: {
+      id: 'custom',
+      label: '⚙️ 自訂安全間隔（最低 2 分鐘）',
+      minDelayMin: 15,
+      maxDelayMin: 30
+    }
+  };
+
+  const DEFAULT_ROTATION_OPTIONS = {
+    preset: 'steady',
+    minDelayMin: 25,
+    maxDelayMin: 45,
+    dailyLimit: 12,
+    perGroupDailyLimit: 1,
+    perGroupCooldownHours: 24,
+    activeStartHour: 9,
+    activeEndHour: 21,
+    activeEndMinute: 30,
+    autoDeleteEnabled: true,
+    autoDeleteDays: 7,
+    autoRepostOnExpire: false,
+    autoBumpDays: 0,
+    spinText: true,
+    rotateCover: true,
+    antiDupImage: true,
+    autoSubmit: true,
+    useAiSpin: false
+  };
+
+  const DEFAULT_OPENERS = [
+    '✨ 精選好屋推薦 ✨',
+    '🏡 屋主誠售・歡迎預約賞屋',
+    '🔥 熱門釋出・錯過可惜',
+    '🌟 精選物件分享',
+    '💎 優質好房推薦',
+    '🏠 稀有釋出・實景好屋',
+    '📣 在地好案精選推薦',
+    '☀️ 採光通風佳・值得一看',
+    '🔑 好房不等人・歡迎約看',
+    '📍 優質地段精選好案',
+    '🎯 首購／換屋族必看推薦',
+    '✨ 屋況極佳・誠意推薦',
+    '🏡 溫馨好宅釋出分享',
+    '🌟 精挑細選好屋上架',
+    '💼 專業把關・誠信帶看'
+  ];
+
+  const DEFAULT_CLOSERS = [
+    '📩 歡迎私訊或加 LINE 預約看屋！',
+    '📞 隨時歡迎來電洽詢詳細資料！',
+    '🔑 預約賞屋請直接私訊或撥打電話！',
+    '💬 有任何問題都歡迎留言或私訊！',
+    '🤝 歡迎同行配件，也歡迎買方約看比較！',
+    '📅 假日平日皆可預約賞屋，歡迎私訊安排！',
+    '✨ 實際屋況比照片更漂亮，歡迎現場感受！',
+    '📲 加 LINE 傳更多格局與社區細節給您參考！',
+    '🏡 買賣估價、稅費試算都歡迎免費諮詢！',
+    '💡 喜歡這間都可以談，出價就幫您努力！',
+    '🔍 想找同社區或同預算其他戶別也歡迎詢問！',
+    '☕ 歡迎預約到店喝杯咖啡，為您做詳細介紹！'
+  ];
+
+  const DIVIDERS = ['━━━━━━━━━━━━━━', '──────────────', '══════════════', '• • • • • • • • • •'];
+
+  function getDayKey(ts = Date.now()) {
+    const d = new Date(ts);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function normalizeGroupUrl(url) {
+    if (!url) return '';
+    return String(url).trim().split('?')[0].replace(/\/+$/, '') + '/';
+  }
+
+  function sanitizeOptions(raw = {}) {
+    const merged = { ...DEFAULT_ROTATION_OPTIONS, ...(raw || {}) };
+    const preset = SAFETY_PRESETS[merged.preset] ? merged.preset : 'steady';
+
+    let minDelayMin = Number(merged.minDelayMin);
+    let maxDelayMin = Number(merged.maxDelayMin);
+
+    if (preset === 'steady') {
+      minDelayMin = SAFETY_PRESETS.steady.minDelayMin;
+      maxDelayMin = SAFETY_PRESETS.steady.maxDelayMin;
+    } else if (preset === 'quick') {
+      minDelayMin = SAFETY_PRESETS.quick.minDelayMin;
+      maxDelayMin = SAFETY_PRESETS.quick.maxDelayMin;
+    } else {
+      minDelayMin = Math.max(2, Math.min(240, Number.isFinite(minDelayMin) ? minDelayMin : 15));
+      maxDelayMin = Math.max(minDelayMin, Math.min(360, Number.isFinite(maxDelayMin) ? maxDelayMin : 30));
+    }
+
+    const dailyLimit = Math.max(1, Math.min(25, Number(merged.dailyLimit) || 12));
+    const perGroupDailyLimit = Math.max(1, Math.min(2, Number(merged.perGroupDailyLimit) || 1));
+    const perGroupCooldownHours = Math.max(12, Math.min(48, Number(merged.perGroupCooldownHours) || 24));
+    const activeStartHour = Math.max(0, Math.min(23, Number.isFinite(Number(merged.activeStartHour)) ? Number(merged.activeStartHour) : 9));
+    const activeEndHour = Math.max(0, Math.min(23, Number.isFinite(Number(merged.activeEndHour)) ? Number(merged.activeEndHour) : 21));
+    const activeEndMinute = Math.max(0, Math.min(59, Number.isFinite(Number(merged.activeEndMinute)) ? Number(merged.activeEndMinute) : 30));
+    const autoDeleteDays = Math.max(1, Math.min(30, Number(merged.autoDeleteDays) || 7));
+    const autoBumpDays = Math.max(0, Math.min(30, Number(merged.autoBumpDays) || 0));
+
+    return {
+      ...merged,
+      preset,
+      minDelayMin,
+      maxDelayMin,
+      dailyLimit,
+      perGroupDailyLimit,
+      perGroupCooldownHours,
+      activeStartHour,
+      activeEndHour,
+      activeEndMinute,
+      autoDeleteEnabled: merged.autoDeleteEnabled !== false,
+      autoDeleteDays,
+      autoRepostOnExpire: Boolean(merged.autoRepostOnExpire),
+      autoBumpDays,
+      spinText: merged.spinText !== false,
+      rotateCover: merged.rotateCover !== false,
+      antiDupImage: merged.antiDupImage !== false,
+      autoSubmit: Boolean(merged.autoSubmit),
+      useAiSpin: Boolean(merged.useAiSpin)
+    };
+  }
+
+  /**
+   * 檢查單一社團目前是否允許發文（同一社團每日上限 + 冷卻小時數）
+   */
+  function canPostToGroup(groupUrl, groupPostLog = {}, options = {}, nowMs = Date.now()) {
+    const opts = sanitizeOptions(options);
+    const key = normalizeGroupUrl(groupUrl);
+    const entry = groupPostLog[key];
+    if (!entry) return { allowed: true };
+
+    const todayKey = getDayKey(nowMs);
+    const todayCount = entry.dayKey === todayKey ? (Number(entry.todayCount) || 0) : 0;
+    if (todayCount >= opts.perGroupDailyLimit) {
+      return {
+        allowed: false,
+        reason: `今日已在該社團發滿 ${todayCount}/${opts.perGroupDailyLimit} 則`
+      };
+    }
+
+    const cooldownMs = opts.perGroupCooldownHours * 3600 * 1000;
+    if (entry.lastPostedAt && nowMs - entry.lastPostedAt < cooldownMs) {
+      const remainHours = Math.ceil((cooldownMs - (nowMs - entry.lastPostedAt)) / 3600000);
+      return {
+        allowed: false,
+        reason: `仍在同一社團 ${opts.perGroupCooldownHours} 小時冷卻中（約剩 ${remainHours} 小時）`
+      };
+    }
+
+    return { allowed: true };
+  }
+
+  /**
+   * 建立多物件交錯輪播任務清單 (Round-Robin: P0->G0, P1->G1, P2->G2, P0->G3...)
+   * 會自動過濾目前超過單日上限或冷卻中的社團
+   */
+  function buildInterleavedTasks(properties = [], groups = [], groupPostLog = {}, options = {}, nowMs = Date.now()) {
+    const opts = sanitizeOptions(options);
+    const validProps = (properties || []).filter((p) => p && (p.fullText || p.parsed?.title));
+    const validGroups = (groups || []).filter((g) => g && g.url);
+
+    const eligibleGroups = [];
+    const skippedGroups = [];
+
+    for (const g of validGroups) {
+      const check = canPostToGroup(g.url, groupPostLog, opts, nowMs);
+      if (check.allowed) {
+        eligibleGroups.push(g);
+      } else {
+        skippedGroups.push({ group: g, reason: check.reason });
+      }
+    }
+
+    if (validProps.length === 0 || eligibleGroups.length === 0) {
+      return { tasks: [], skippedGroups };
+    }
+
+    // 交錯分配：每個合格社團輪流配對物件；若物件數多於社團數，會讓每間物件都有對應社團（不超過合格社團數與物件數最大值，但同一輪同一社團不重複塞多物件避免洗版）
+    const tasks = [];
+    const propCoverCounters = new Map();
+
+    for (let i = 0; i < eligibleGroups.length; i++) {
+      const prop = validProps[i % validProps.length];
+      const propKey = prop.id || prop.parsed?.title || String(i % validProps.length);
+      const countSoFar = propCoverCounters.get(propKey) || 0;
+      propCoverCounters.set(propKey, countSoFar + 1);
+
+      const imgLen = Array.isArray(prop.images) ? prop.images.length : 0;
+      const maxRotate = Math.min(3, Math.max(1, imgLen));
+      const coverOffset = opts.rotateCover && imgLen > 1 ? countSoFar % maxRotate : 0;
+
+      tasks.push({
+        taskId: `task_${nowMs}_${i}`,
+        propertyId: propKey,
+        property: prop,
+        group: eligibleGroups[i],
+        coverOffset,
+        status: 'pending'
+      });
+    }
+
+    return { tasks, skippedGroups };
+  }
+
+  /**
+   * 計算下一次排程執行時間戳，內建：
+   * 1. 全帳號單日總發文上限檢查 (dailyLimit)
+   * 2. 運作時段檢查 (activeStartHour ~ activeEndHour:activeEndMinute)
+   * 3. 隨機安全間隔 (minDelayMin ~ maxDelayMin)
+   */
+  function computeNextRunTimestamp(nowMs, options = {}, dailyStats = {}, randFn = Math.random) {
+    const opts = sanitizeOptions(options);
+    const todayKey = getDayKey(nowMs);
+    const todayCount = dailyStats && dailyStats.dayKey === todayKey ? (Number(dailyStats.count) || 0) : 0;
+
+    const jitterMs = Math.floor(randFn() * 10 * 60 * 1000); // 0~10 分鐘隨機啟動微偏
+
+    // 1. 單日上限已滿 -> 排到明天運作起點
+    if (todayCount >= opts.dailyLimit) {
+      const tomorrow = new Date(nowMs);
+      tomorrow.setDate(tomorrow.getDate() + 1);
+      tomorrow.setHours(opts.activeStartHour, 0, 0, 0);
+      return {
+        nextRunAt: tomorrow.getTime() + jitterMs,
+        status: 'waiting_next_day',
+        reason: `已達今日安全上限（${todayCount}/${opts.dailyLimit} 篇），自動排至明日 ${String(opts.activeStartHour).padStart(2, '0')}:00 接續`
+      };
+    }
+
+    const nowDate = new Date(nowMs);
+    const nowMinutes = nowDate.getHours() * 60 + nowDate.getMinutes();
+    const startMinutes = opts.activeStartHour * 60;
+    const endMinutes = opts.activeEndHour * 60 + opts.activeEndMinute;
+
+    // 2. 早於運作時段 -> 排到今天起點
+    if (startMinutes <= endMinutes) {
+      if (nowMinutes < startMinutes) {
+        const todayStart = new Date(nowMs);
+        todayStart.setHours(opts.activeStartHour, 0, 0, 0);
+        return {
+          nextRunAt: todayStart.getTime() + jitterMs,
+          status: 'waiting_active_hours',
+          reason: `目前為非運作時段，將於今日 ${String(opts.activeStartHour).padStart(2, '0')}:00 自動啟動`
+        };
+      }
+      if (nowMinutes > endMinutes) {
+        const tomorrow = new Date(nowMs);
+        tomorrow.setDate(tomorrow.getDate() + 1);
+        tomorrow.setHours(opts.activeStartHour, 0, 0, 0);
+        return {
+          nextRunAt: tomorrow.getTime() + jitterMs,
+          status: 'waiting_active_hours',
+          reason: `已超過今日運作時段（${String(opts.activeEndHour).padStart(2, '0')}:${String(opts.activeEndMinute).padStart(2, '0')}），自動排至明日早上接續`
+        };
+      }
+    }
+
+    // 3. 在運作時段內 -> 計算隨機安全間隔
+    const minMs = opts.minDelayMin * 60 * 1000;
+    const maxMs = opts.maxDelayMin * 60 * 1000;
+    const delayMs = Math.floor(randFn() * (maxMs - minMs + 1)) + minMs;
+    const candidateMs = nowMs + delayMs;
+
+    // 若加上間隔後會超過今日運作終點，直接順延到明日早上
+    const candDate = new Date(candidateMs);
+    const candDayKey = getDayKey(candidateMs);
+    const candMinutes = candDate.getHours() * 60 + candDate.getMinutes();
+    if (startMinutes <= endMinutes && (candDayKey !== todayKey || candMinutes > endMinutes)) {
+      const tomorrow = new Date(nowMs);
+      tomorrow.setDate(tomorrow.getDate() + 1);
+      tomorrow.setHours(opts.activeStartHour, 0, 0, 0);
+      return {
+        nextRunAt: tomorrow.getTime() + jitterMs,
+        status: 'waiting_active_hours',
+        reason: `下次排程將跨過今日截止時間，自動排至明日 ${String(opts.activeStartHour).padStart(2, '0')}:00 接續`
+      };
+    }
+
+    return {
+      nextRunAt: candidateMs,
+      status: 'waiting_alarm',
+      delayMinutes: Math.round(delayMs / 60000),
+      reason: `安全冷卻中，約 ${Math.round(delayMs / 60000)} 分鐘後發下一篇`
+    };
+  }
+
+  /**
+   * 檢查現在是否處於允許自動背景維護的運作時段內
+   */
+  function isWithinActiveHours(nowMs, options = {}) {
+    const opts = sanitizeOptions(options);
+    const d = new Date(nowMs);
+    const mins = d.getHours() * 60 + d.getMinutes();
+    const start = opts.activeStartHour * 60;
+    const end = opts.activeEndHour * 60 + opts.activeEndMinute;
+    if (start <= end) {
+      return mins >= start && mins <= end;
+    }
+    return mins >= start || mins <= end;
+  }
+
+  /**
+   * 產生防重複社團貼文文案（支援預設 15/12 句庫 + 使用者自訂句庫）
+   */
+  function buildVariedPostText(baseText, options = {}, customTemplates = {}, randFn = Math.random) {
+    if (!options || options.spinText === false) return baseText || '';
+
+    const openers = Array.isArray(customTemplates?.openers) && customTemplates.openers.length > 0
+      ? customTemplates.openers
+      : DEFAULT_OPENERS;
+    const closers = Array.isArray(customTemplates?.closers) && customTemplates.closers.length > 0
+      ? customTemplates.closers
+      : DEFAULT_CLOSERS;
+
+    const opener = openers[Math.floor(randFn() * openers.length)];
+    const closer = closers[Math.floor(randFn() * closers.length)];
+    const div = DIVIDERS[Math.floor(randFn() * DIVIDERS.length)];
+
+    return `${opener}\n\n${baseText || ''}\n\n${div}\n${closer}`;
+  }
+
+  function isExactPostUrl(url) {
+    if (!url) return false;
+    return /\/posts\/|\/permalink\/|multi_permalinks=/.test(String(url));
+  }
+
+  /**
+   * 篩選已到期（預設 7 天）需要自動刪除的社團貼文
+   */
+  function findDueAutoDeletePosts(publishedProperties = [], nowMs = Date.now()) {
+    const due = [];
+    for (const prop of publishedProperties || []) {
+      if (!prop || prop.autoDeleteEnabled === false) continue;
+      for (const post of prop.posts || []) {
+        if (post.platform !== 'group') continue;
+        if (post.postStatus !== 'active') continue;
+        if (!isExactPostUrl(post.url)) continue;
+        if (post.expiresAtTs && Number(post.expiresAtTs) <= nowMs) {
+          due.push({ prop, post });
+        }
+      }
+    }
+    return due;
+  }
+
+  /**
+   * 篩選達到定期頂文天數的社團貼文
+   */
+  function findDueAutoBumpPosts(publishedProperties = [], nowMs = Date.now(), autoBumpDays = 0) {
+    const days = Number(autoBumpDays) || 0;
+    if (days <= 0) return [];
+    const intervalMs = days * 24 * 3600 * 1000;
+    const due = [];
+
+    for (const prop of publishedProperties || []) {
+      if (!prop || prop.status === 'sold') continue;
+      for (const post of prop.posts || []) {
+        if (post.platform !== 'group') continue;
+        if (post.postStatus !== 'active') continue;
+        if (!isExactPostUrl(post.url)) continue;
+        const lastTouch = Number(post.lastBumpedAtTs || post.postedAtTs || 0);
+        if (lastTouch > 0 && nowMs - lastTouch >= intervalMs) {
+          due.push({ prop, post });
+        }
+      }
+    }
+    return due;
+  }
+
+  /**
+   * 偵測頁面上是否出現臉書風控 / 驗證 / 暫時禁止發文警告
+   */
+  function detectAnomalyText(pageText = '', keywords = []) {
+    if (!pageText || !Array.isArray(keywords)) return null;
+    const lower = String(pageText).toLowerCase();
+    for (const kw of keywords) {
+      if (!kw) continue;
+      if (lower.includes(String(kw).toLowerCase())) {
+        return kw;
+      }
+    }
+    return null;
+  }
+
+  const api = {
+    SAFETY_PRESETS,
+    DEFAULT_ROTATION_OPTIONS,
+    DEFAULT_OPENERS,
+    DEFAULT_CLOSERS,
+    getDayKey,
+    normalizeGroupUrl,
+    sanitizeOptions,
+    canPostToGroup,
+    buildInterleavedTasks,
+    computeNextRunTimestamp,
+    isWithinActiveHours,
+    buildVariedPostText,
+    isExactPostUrl,
+    findDueAutoDeletePosts,
+    findDueAutoBumpPosts,
+    detectAnomalyText
+  };
+
+  root.RotationCore = api;
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = api;
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : this);

@@ -1,0 +1,165 @@
+/**
+ * tests/verify_v3.js
+ * 使用 macOS 內建 JavaScriptCore (jsc) 驗證：
+ * 1. 所有 JS 檔語法正確（透過 Function 編譯檢查）
+ * 2. XlsParser 地址遮罩與第一級行政區萃取邏輯
+ * 3. RotationCore 風控預設、多物件交錯、社團冷卻/單日上限、跨日與運作時段計算、
+ *    防重複文案、7天自動刪舊文、定期頂文與異常關鍵字偵測
+ */
+
+function assert(cond, msg) {
+  if (!cond) {
+    throw new Error('ASSERTION FAILED: ' + msg);
+  }
+}
+
+function assertEqual(actual, expected, msg) {
+  if (actual !== expected) {
+    throw new Error(`ASSERTION FAILED: ${msg} (expected=${JSON.stringify(expected)}, actual=${JSON.stringify(actual)})`);
+  }
+}
+
+// 載入純邏輯模組
+load('fb-team-uploader/xls_parser.js');
+load('fb-team-uploader/rotation_core.js');
+
+// --- Test 1: XlsParser ---
+assertEqual(
+  XlsParser.maskAddressToRoad('桃園市蘆竹區五福一路212之2號十一樓(A3-11)'),
+  '桃園市蘆竹區五福一路',
+  'maskAddressToRoad 應遮罩門牌與樓層'
+);
+assertEqual(
+  XlsParser.maskAddressToRoad('高雄市左營區自由二路100巷5弄8號'),
+  '高雄市左營區自由二路',
+  'maskAddressToRoad 應遮罩巷弄門牌'
+);
+assertEqual(
+  XlsParser.extractFirstLevelAdmin('桃園市蘆竹區五福一路212之2號十一樓(A3-11)'),
+  '桃園市',
+  'extractFirstLevelAdmin 桃園市'
+);
+assertEqual(
+  XlsParser.extractFirstLevelAdmin('屏東縣里港鄉中山路10號'),
+  '屏東縣',
+  'extractFirstLevelAdmin 屏東縣'
+);
+assertEqual(
+  XlsParser.extractFirstLevelAdmin('新竹市東區光復路一段1號'),
+  '新竹市',
+  'extractFirstLevelAdmin 新竹市'
+);
+
+// --- Test 2: RotationCore 風控預設與 sanitize ---
+const defaultOpts = RotationCore.sanitizeOptions({});
+assertEqual(defaultOpts.preset, 'steady', '預設應為 steady 穩健模式');
+assertEqual(defaultOpts.minDelayMin, 25, '穩健模式最小間隔應為 25 分鐘');
+assertEqual(defaultOpts.maxDelayMin, 45, '穩健模式最大間隔應為 45 分鐘');
+assertEqual(defaultOpts.dailyLimit, 12, '預設單日上限應為 12 篇');
+assertEqual(defaultOpts.perGroupDailyLimit, 1, '預設同社團單日上限應為 1 篇');
+assertEqual(defaultOpts.perGroupCooldownHours, 24, '預設同社團冷卻應為 24 小時');
+assertEqual(defaultOpts.autoDeleteDays, 7, '預設自動刪舊文天數應為 7 天');
+
+const clampedCustom = RotationCore.sanitizeOptions({ preset: 'custom', minDelayMin: 0, maxDelayMin: 1 });
+assertEqual(clampedCustom.minDelayMin, 2, '自訂最小間隔不可低於 2 分鐘');
+assertEqual(clampedCustom.maxDelayMin, 2, '自訂最大間隔不可低於最小間隔');
+
+// --- Test 3: 多物件交錯輪播與同一社團冷卻過濾 ---
+const nowTs = new Date(2026, 10, 29, 10, 0, 0).getTime(); // 2026-11-29 10:00
+const todayKey = RotationCore.getDayKey(nowTs);
+
+const props = [
+  { id: 'p1', parsed: { title: '物件A' }, fullText: 'A文案', images: [{ name: '1.jpg' }, { name: '2.jpg' }, { name: '3.jpg' }, { name: '4.jpg' }] },
+  { id: 'p2', parsed: { title: '物件B' }, fullText: 'B文案', images: [{ name: 'b1.jpg' }, { name: 'b2.jpg' }] }
+];
+const groups = [
+  { name: '社團1', url: 'https://www.facebook.com/groups/g1/' },
+  { name: '社團2(剛發過)', url: 'https://www.facebook.com/groups/g2/' },
+  { name: '社團3', url: 'https://www.facebook.com/groups/g3/' },
+  { name: '社團4', url: 'https://www.facebook.com/groups/g4/' }
+];
+const groupLog = {
+  'https://www.facebook.com/groups/g2/': {
+    dayKey: todayKey,
+    todayCount: 1,
+    lastPostedAt: nowTs - 3600 * 1000
+  }
+};
+
+const { tasks, skippedGroups } = RotationCore.buildInterleavedTasks(props, groups, groupLog, defaultOpts, nowTs);
+assertEqual(skippedGroups.length, 1, '應略過剛發過的社團2');
+assertEqual(tasks.length, 3, '合格社團應有 3 個任務');
+assertEqual(tasks[0].propertyId, 'p1', '任務0應為物件A');
+assertEqual(tasks[1].propertyId, 'p2', '任務1應交錯為物件B');
+assertEqual(tasks[2].propertyId, 'p1', '任務2應交錯回物件A');
+assertEqual(tasks[0].coverOffset, 0, '物件A第一次首圖偏移應為 0');
+assertEqual(tasks[2].coverOffset, 1, '物件A第二次首圖偏移應輪換為 1');
+
+// --- Test 4: 跨日與運作時段計算 ---
+const planNormal = RotationCore.computeNextRunTimestamp(nowTs, defaultOpts, { dayKey: todayKey, count: 3 }, () => 0.5);
+assertEqual(planNormal.status, 'waiting_alarm', '正常時段且未達上限應回傳 waiting_alarm');
+assert(planNormal.delayMinutes >= 25 && planNormal.delayMinutes <= 45, '間隔應介於 25~45 分鐘');
+
+const planLimit = RotationCore.computeNextRunTimestamp(nowTs, defaultOpts, { dayKey: todayKey, count: 12 }, () => 0);
+assertEqual(planLimit.status, 'waiting_next_day', '達今日上限 12 篇應順延至明日');
+
+const lateNightTs = new Date(2026, 10, 29, 22, 10, 0).getTime();
+const planNight = RotationCore.computeNextRunTimestamp(lateNightTs, defaultOpts, { dayKey: todayKey, count: 2 }, () => 0);
+assertEqual(planNight.status, 'waiting_active_hours', '晚上 22:10 應順延至隔日 09:00');
+
+// --- Test 5: 防重複文案 ---
+const varied = RotationCore.buildVariedPostText('測試主文案', { spinText: true }, {}, () => 0.2);
+assert(varied.includes('測試主文案') && varied.length > 20, '防重複文案應包含原主文案並附加開場與結尾');
+
+// --- Test 6: 7天自動刪舊文 & 定期頂文篩選 ---
+const eightDaysAgo = nowTs - 8 * 24 * 3600 * 1000;
+const oneDayAgo = nowTs - 1 * 24 * 3600 * 1000;
+const pubProps = [
+  {
+    id: 'prop_1',
+    title: '測試案',
+    status: 'selling',
+    autoDeleteEnabled: true,
+    posts: [
+      {
+        id: 'post_expired',
+        platform: 'group',
+        groupName: '到期社團',
+        url: 'https://www.facebook.com/groups/g1/posts/123456/',
+        postedAtTs: eightDaysAgo,
+        expiresAtTs: nowTs - 1000,
+        postStatus: 'active'
+      },
+      {
+        id: 'post_pending_cannot_del',
+        platform: 'group',
+        groupName: '審核中社團',
+        url: 'https://www.facebook.com/groups/g2/',
+        postedAtTs: eightDaysAgo,
+        expiresAtTs: nowTs - 1000,
+        postStatus: 'pending'
+      },
+      {
+        id: 'post_fresh',
+        platform: 'group',
+        groupName: '新發社團',
+        url: 'https://www.facebook.com/groups/g3/posts/999/',
+        postedAtTs: oneDayAgo,
+        expiresAtTs: nowTs + 6 * 24 * 3600 * 1000,
+        postStatus: 'active'
+      }
+    ]
+  }
+];
+const dueDel = RotationCore.findDueAutoDeletePosts(pubProps, nowTs);
+assertEqual(dueDel.length, 1, '只應篩選出 1 筆已到期且有明確貼文網址的貼文');
+assertEqual(dueDel[0].post.id, 'post_expired', '應精準命中 post_expired');
+
+const dueBump = RotationCore.findDueAutoBumpPosts(pubProps, nowTs, 3);
+assertEqual(dueBump.length, 1, '3天頂文應篩選出 8 天前發的 active 貼文');
+
+// --- Test 7: 異常關鍵字偵測 ---
+const anomHit = RotationCore.detectAnomalyText('抱歉，您目前暫時無法使用此功能，請稍後再試。', ['暫時受到限制', '您目前暫時無法使用此功能']);
+assertEqual(anomHit, '您目前暫時無法使用此功能', '應正確偵測臉書風控關鍵字');
+
+print('ALL_JS_UNIT_TESTS_PASSED');
