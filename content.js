@@ -16,6 +16,26 @@
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const SELECTORS = () => window.FB_SELECTORS || window.FB_DEFAULT_SELECTORS;
+  window.__FB_STAGED_IMAGES__ = window.__FB_STAGED_IMAGES__ || new Map();
+
+  function dataUrlToBlob(dataUrl) {
+    if (!dataUrl || typeof dataUrl !== 'string') {
+      return new Blob([], { type: 'image/jpeg' });
+    }
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx < 0) return new Blob([], { type: 'image/jpeg' });
+    const header = dataUrl.slice(0, commaIdx);
+    const body = dataUrl.slice(commaIdx + 1);
+    const mimeMatch = header.match(/data:([^;]+)/i);
+    const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+    const binStr = atob(body);
+    const len = binStr.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      bytes[i] = binStr.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mime });
+  }
 
   function showToast(message, type = 'info') {
     let container = document.getElementById('fb-team-uploader-toast');
@@ -168,16 +188,30 @@
   }
 
   // A5: 離屏 Canvas 對圖片右下角 1px 做 ±1 RGB 微調 + 隨機 JPEG 品質，避開臉書重複圖片指紋
-  function mutateImageBlobForAntiDup(dataUrl) {
+  // v3.1: 支援直接吃二進位 Blob（ObjectURL 讀完即釋放，大幅省記憶體）
+  function mutateImageBlobForAntiDup(source) {
     return new Promise((resolve) => {
+      const isBlob = typeof Blob !== 'undefined' && source instanceof Blob;
+      const objUrl = isBlob ? URL.createObjectURL(source) : null;
+      const cleanup = () => {
+        if (objUrl) {
+          try { URL.revokeObjectURL(objUrl); } catch {}
+        }
+      };
+      const fallback = () => {
+        if (isBlob) return source;
+        return dataUrlToBlob(source);
+      };
+
       const img = new Image();
-      img.onload = async () => {
+      img.onload = () => {
         try {
           const canvas = document.createElement('canvas');
           canvas.width = img.width || 1;
           canvas.height = img.height || 1;
           const ctx = canvas.getContext('2d');
           ctx.drawImage(img, 0, 0);
+          cleanup();
           const x = Math.max(0, canvas.width - 1);
           const y = Math.max(0, canvas.height - 1);
           const pixel = ctx.getImageData(x, y, 1, 1);
@@ -188,18 +222,18 @@
           const q = 0.81 + Math.random() * 0.04;
           canvas.toBlob((blob) => {
             if (blob) return resolve(blob);
-            fetch(dataUrl).then((r) => r.blob()).then(resolve);
+            resolve(fallback());
           }, 'image/jpeg', q);
         } catch {
-          const res = await fetch(dataUrl);
-          resolve(await res.blob());
+          cleanup();
+          resolve(fallback());
         }
       };
-      img.onerror = async () => {
-        const res = await fetch(dataUrl);
-        resolve(await res.blob());
+      img.onerror = () => {
+        cleanup();
+        resolve(fallback());
       };
-      img.src = dataUrl;
+      img.src = objUrl || source;
     });
   }
 
@@ -216,14 +250,17 @@
 
     for (let i = 0; i < ordered.length; i++) {
       const img = ordered[i];
+      const source = img.blob instanceof Blob ? img.blob : img.dataUrl;
       let blob;
       if (options.antiDupImage) {
-        blob = await mutateImageBlobForAntiDup(img.dataUrl);
+        blob = await mutateImageBlobForAntiDup(source);
+      } else if (img.blob instanceof Blob) {
+        blob = img.blob;
       } else {
-        const res = await fetch(img.dataUrl);
-        blob = await res.blob();
+        blob = dataUrlToBlob(img.dataUrl);
       }
-      const extName = options.antiDupImage ? img.name.replace(/\.[^.]+$/, '') + '.jpg' : img.name;
+      const baseName = img.name || `image_${i + 1}.jpg`;
+      const extName = options.antiDupImage ? baseName.replace(/\.[^.]+$/, '') + '.jpg' : baseName;
       const file = new File([blob], extName, { type: blob.type || img.type || 'image/jpeg' });
       dt.items.add(file);
     }
@@ -342,90 +379,100 @@
   }
 
   async function handleFillMarketplace(payload) {
-    const anomaly = checkPageForAnomaly();
-    if (anomaly) {
-      showToast(`🛑 ${anomaly}`, 'error');
-      return { ok: false, anomaly: true, error: anomaly };
-    }
+    const stagedToken = payload?.stagedImageToken || null;
+    try {
+      const anomaly = checkPageForAnomaly();
+      if (anomaly) {
+        showToast(`🛑 ${anomaly}`, 'error');
+        return { ok: false, anomaly: true, error: anomaly };
+      }
 
-    showToast('⏳ 正在等待 Marketplace 表單載入...', 'info');
-    await waitForMarketplaceForm(10000);
+      showToast('⏳ 正在等待 Marketplace 表單載入...', 'info');
+      await waitForMarketplaceForm(10000);
 
-    const filled = [];
-    const { parsed, fullText, images, mode } = payload;
+      const filled = [];
+      const { parsed, fullText, mode } = payload;
+      const images = stagedToken && window.__FB_STAGED_IMAGES__.has(stagedToken)
+        ? window.__FB_STAGED_IMAGES__.get(stagedToken)
+        : (payload.images || []);
 
-    window.__LAST_MP_PAYLOAD_META__ = {
-      title: parsed.title,
-      priceWan: parsed.priceWan || (parsed.price ? String(Math.round(Number(parsed.price) / 10000)) : ''),
-      roadAddress: parsed.roadAddress || parsed.location || ''
-    };
+      window.__LAST_MP_PAYLOAD_META__ = {
+        title: parsed.title,
+        priceWan: parsed.priceWan || (parsed.price ? String(Math.round(Number(parsed.price) / 10000)) : ''),
+        roadAddress: parsed.roadAddress || parsed.location || ''
+      };
 
-    const fieldMap = mode === 'rental'
-      ? [
-          { key: 'bedrooms', val: parsed.bedrooms, name: '臥房數' },
-          { key: 'bathrooms', val: parsed.bathrooms, name: '衛浴數' },
-          { key: 'price', val: parsed.price, name: '價格' },
-          { key: 'area', val: parsed.area, name: '坪數' }
-        ]
-      : [
-          { key: 'title', val: parsed.title, name: '標題' },
-          { key: 'price', val: parsed.price, name: '價格' }
-        ];
+      const fieldMap = mode === 'rental'
+        ? [
+            { key: 'bedrooms', val: parsed.bedrooms, name: '臥房數' },
+            { key: 'bathrooms', val: parsed.bathrooms, name: '衛浴數' },
+            { key: 'price', val: parsed.price, name: '價格' },
+            { key: 'area', val: parsed.area, name: '坪數' }
+          ]
+        : [
+            { key: 'title', val: parsed.title, name: '標題' },
+            { key: 'price', val: parsed.price, name: '價格' }
+          ];
 
-    for (const item of fieldMap) {
-      if (!item.val) continue;
-      const el = findMarketplaceInputByLabels(SELECTORS().marketplaceFieldLabels[item.key]);
-      if (el) {
-        setReactInputValue(el, item.val);
-        filled.push(item.name);
-        await sleep(200);
+      for (const item of fieldMap) {
+        if (!item.val) continue;
+        const el = findMarketplaceInputByLabels(SELECTORS().marketplaceFieldLabels[item.key]);
+        if (el) {
+          setReactInputValue(el, item.val);
+          filled.push(item.name);
+          await sleep(200);
+        }
+      }
+
+      if (mode !== 'rental') {
+        const catOk = await selectDropdownOption(
+          SELECTORS().marketplaceDropdowns.categoryLabel,
+          SELECTORS().marketplaceDropdowns.categoryDefaultOption
+        );
+        if (catOk) filled.push('類別(其他商品)');
+
+        const condOk = await selectDropdownOption(
+          SELECTORS().marketplaceDropdowns.conditionLabel,
+          SELECTORS().marketplaceDropdowns.conditionDefaultOption
+        );
+        if (condOk) filled.push('狀況(全新)');
+      }
+
+      if (fullText) {
+        const descEl = await ensureMoreDetailsExpanded();
+        if (descEl) {
+          setReactInputValue(descEl, fullText);
+          filled.push('說明');
+          await sleep(250);
+        }
+      }
+
+      if (parsed.location) {
+        const locEl = findMarketplaceInputByLabels(SELECTORS().marketplaceFieldLabels.location);
+        if (locEl) {
+          const picked = await fillLocationAndSelectSuggestion(locEl, parsed.location);
+          filled.push(picked ? '地點(已選建議)' : '地點(行政區)');
+        }
+      }
+
+      let imgCount = 0;
+      if (images && images.length > 0) {
+        try {
+          const res = await uploadImagesToFB(images, document, { antiDupImage: false, coverOffset: 0 });
+          imgCount = res.uploaded;
+        } catch (e) {
+          showToast(`⚠️ 已填欄位（${filled.join('、')}），但圖片上傳失敗：${e.message}`, 'warn');
+          return { ok: true, filled, imgCount: 0, warning: e.message };
+        }
+      }
+
+      showToast(`✅ 全部填入完成（${filled.join('、')}）＋ ${imgCount} 張照片！請檢查後手動按「下一步 / 發佈」。`, 'success');
+      return { ok: true, filled, imgCount };
+    } finally {
+      if (stagedToken) {
+        window.__FB_STAGED_IMAGES__.delete(stagedToken);
       }
     }
-
-    if (mode !== 'rental') {
-      const catOk = await selectDropdownOption(
-        SELECTORS().marketplaceDropdowns.categoryLabel,
-        SELECTORS().marketplaceDropdowns.categoryDefaultOption
-      );
-      if (catOk) filled.push('類別(其他商品)');
-
-      const condOk = await selectDropdownOption(
-        SELECTORS().marketplaceDropdowns.conditionLabel,
-        SELECTORS().marketplaceDropdowns.conditionDefaultOption
-      );
-      if (condOk) filled.push('狀況(全新)');
-    }
-
-    if (fullText) {
-      const descEl = await ensureMoreDetailsExpanded();
-      if (descEl) {
-        setReactInputValue(descEl, fullText);
-        filled.push('說明');
-        await sleep(250);
-      }
-    }
-
-    if (parsed.location) {
-      const locEl = findMarketplaceInputByLabels(SELECTORS().marketplaceFieldLabels.location);
-      if (locEl) {
-        const picked = await fillLocationAndSelectSuggestion(locEl, parsed.location);
-        filled.push(picked ? '地點(已選建議)' : '地點(行政區)');
-      }
-    }
-
-    let imgCount = 0;
-    if (images && images.length > 0) {
-      try {
-        const res = await uploadImagesToFB(images, document, { antiDupImage: false, coverOffset: 0 });
-        imgCount = res.uploaded;
-      } catch (e) {
-        showToast(`⚠️ 已填欄位（${filled.join('、')}），但圖片上傳失敗：${e.message}`, 'warn');
-        return { ok: true, filled, imgCount: 0, warning: e.message };
-      }
-    }
-
-    showToast(`✅ 全部填入完成（${filled.join('、')}）＋ ${imgCount} 張照片！請檢查後手動按「下一步 / 發佈」。`, 'success');
-    return { ok: true, filled, imgCount };
   }
 
   // A6: 支援買賣型社團切換「展開討論」並開啟發文視窗
@@ -591,100 +638,111 @@
   }
 
   async function handleFillGroupPost(payload) {
-    const preAnomaly = checkPageForAnomaly();
-    if (preAnomaly) {
-      showToast(`🛑 ${preAnomaly}`, 'error');
-      return { ok: false, anomaly: true, error: preAnomaly };
-    }
-
-    showToast('⏳ 正在開啟社團發文框並填入圖文...', 'info');
-    const textbox = await ensureGroupComposerOpen();
-    if (!textbox) {
-      const afterAnomaly = checkPageForAnomaly();
-      if (afterAnomaly) {
-        showToast(`🛑 ${afterAnomaly}`, 'error');
-        return { ok: false, anomaly: true, error: afterAnomaly };
+    const stagedToken = payload?.stagedImageToken || null;
+    try {
+      const preAnomaly = checkPageForAnomaly();
+      if (preAnomaly) {
+        showToast(`🛑 ${preAnomaly}`, 'error');
+        return { ok: false, anomaly: true, error: preAnomaly };
       }
-      const msg = '找不到社團發文輸入框，請確認您已加入此社團或未被禁言。';
-      showToast(`❌ ${msg}`, 'error');
-      throw new Error(msg);
-    }
 
-    await pasteTextToEditable(textbox, payload.fullText);
-    await sleep(450);
+      showToast('⏳ 正在開啟社團發文框並填入圖文...', 'info');
+      const textbox = await ensureGroupComposerOpen();
+      if (!textbox) {
+        const afterAnomaly = checkPageForAnomaly();
+        if (afterAnomaly) {
+          showToast(`🛑 ${afterAnomaly}`, 'error');
+          return { ok: false, anomaly: true, error: afterAnomaly };
+        }
+        const msg = '找不到社團發文輸入框，請確認您已加入此社團或未被禁言。';
+        showToast(`❌ ${msg}`, 'error');
+        throw new Error(msg);
+      }
 
-    let imgCount = 0;
-    if (payload.images && payload.images.length > 0) {
-      const dialogRoot = textbox.closest('div[role="dialog"]') || document;
-      const res = await uploadImagesToFB(payload.images, dialogRoot, {
-        antiDupImage: payload.antiDupImage !== false,
-        coverOffset: payload.coverOffset || 0
-      });
-      imgCount = res.uploaded;
-      await sleep(1800);
-    }
+      await pasteTextToEditable(textbox, payload.fullText);
+      await sleep(450);
 
-    const groupTitle = (document.title || '').replace(/\s*\|\s*Facebook.*$/i, '').trim() || 'FB 社團';
+      const images = stagedToken && window.__FB_STAGED_IMAGES__.has(stagedToken)
+        ? window.__FB_STAGED_IMAGES__.get(stagedToken)
+        : (payload.images || []);
 
-    if (payload.autoSubmit) {
-      const dialogRoot = textbox.closest('div[role="dialog"]') || document;
-      const buttons = Array.from(dialogRoot.querySelectorAll('div[role="button"], button'));
-      const postBtn = buttons.find((btn) => {
-        const label = (btn.getAttribute('aria-label') || btn.innerText || '').trim();
-        return SELECTORS().groupPostButtonLabels.includes(label) && btn.getAttribute('aria-disabled') !== 'true';
-      });
-      if (postBtn) {
-        postBtn.click();
-        await sleep(3600);
+      let imgCount = 0;
+      if (images && images.length > 0) {
+        const dialogRoot = textbox.closest('div[role="dialog"]') || document;
+        const res = await uploadImagesToFB(images, dialogRoot, {
+          antiDupImage: payload.antiDupImage !== false,
+          coverOffset: payload.coverOffset || 0
+        });
+        imgCount = res.uploaded;
+        await sleep(1800);
+      }
 
-        const postAnomaly = checkPageForAnomaly();
-        if (postAnomaly) {
-          showToast(`🛑 ${postAnomaly}`, 'error');
-          return { ok: false, anomaly: true, error: postAnomaly };
+      const groupTitle = (document.title || '').replace(/\s*\|\s*Facebook.*$/i, '').trim() || 'FB 社團';
+
+      if (payload.autoSubmit) {
+        const dialogRoot = textbox.closest('div[role="dialog"]') || document;
+        const buttons = Array.from(dialogRoot.querySelectorAll('div[role="button"], button'));
+        const postBtn = buttons.find((btn) => {
+          const label = (btn.getAttribute('aria-label') || btn.innerText || '').trim();
+          return SELECTORS().groupPostButtonLabels.includes(label) && btn.getAttribute('aria-disabled') !== 'true';
+        });
+        if (postBtn) {
+          postBtn.click();
+          await sleep(3600);
+
+          const postAnomaly = checkPageForAnomaly();
+          if (postAnomaly) {
+            showToast(`🛑 ${postAnomaly}`, 'error');
+            return { ok: false, anomaly: true, error: postAnomaly };
+          }
+
+          const cap = findLatestPublishedPostResult(payload.parsed?.title, payload.parsed?.roadAddress || payload.parsed?.location);
+          showToast(
+            cap.postStatus === 'pending'
+              ? `⏳ 已送出至社團，目前等待管理員審核（${imgCount} 張照片）`
+              : `🚀 已自動送出社團貼文（含 ${imgCount} 張照片）！`,
+            'success'
+          );
+          return {
+            ok: true,
+            submitted: true,
+            imgCount,
+            postUrl: cap.postUrl,
+            postStatus: cap.postStatus,
+            urlUncertain: cap.urlUncertain,
+            groupName: groupTitle
+          };
         }
 
-        const cap = findLatestPublishedPostResult(payload.parsed?.title, payload.parsed?.roadAddress || payload.parsed?.location);
-        showToast(
-          cap.postStatus === 'pending'
-            ? `⏳ 已送出至社團，目前等待管理員審核（${imgCount} 張照片）`
-            : `🚀 已自動送出社團貼文（含 ${imgCount} 張照片）！`,
-          'success'
-        );
-        return {
-          ok: true,
-          submitted: true,
-          imgCount,
-          postUrl: cap.postUrl,
-          postStatus: cap.postStatus,
-          urlUncertain: cap.urlUncertain,
-          groupName: groupTitle
-        };
+        showToast(`⚠️ 圖文已填入（${imgCount} 張照），但找不到可點擊的「發佈」按鈕，轉為待手動送出。`, 'warn');
       }
 
-      showToast(`⚠️ 圖文已填入（${imgCount} 張照），但找不到可點擊的「發佈」按鈕，轉為待手動送出。`, 'warn');
-    }
+      if (payload.watchManual) {
+        watchManualGroupPublish({
+          taskId: payload.taskId,
+          title: payload.parsed?.title || '',
+          roadAddress: payload.parsed?.roadAddress || payload.parsed?.location || '',
+          groupName: payload.groupName || groupTitle
+        });
+        showToast(`✋ 圖文與 ${imgCount} 張照片已填入，請檢查後按「發佈」（按完外掛會自動接續輪播）`, 'info');
+      } else {
+        showToast(`✅ 社團文案與 ${imgCount} 張照片已填入，請確認後按「發佈」！`, 'success');
+      }
 
-    if (payload.watchManual) {
-      watchManualGroupPublish({
-        taskId: payload.taskId,
-        title: payload.parsed?.title || '',
-        roadAddress: payload.parsed?.roadAddress || payload.parsed?.location || '',
-        groupName: payload.groupName || groupTitle
-      });
-      showToast(`✋ 圖文與 ${imgCount} 張照片已填入，請檢查後按「發佈」（按完外掛會自動接續輪播）`, 'info');
-    } else {
-      showToast(`✅ 社團文案與 ${imgCount} 張照片已填入，請確認後按「發佈」！`, 'success');
+      return {
+        ok: true,
+        submitted: false,
+        waitingManual: Boolean(payload.watchManual),
+        imgCount,
+        postUrl: location.href.split('?')[0].replace(/\/+$/, '') + '/',
+        postStatus: 'active',
+        groupName: groupTitle
+      };
+    } finally {
+      if (stagedToken) {
+        window.__FB_STAGED_IMAGES__.delete(stagedToken);
+      }
     }
-
-    return {
-      ok: true,
-      submitted: false,
-      waitingManual: Boolean(payload.watchManual),
-      imgCount,
-      postUrl: location.href.split('?')[0].replace(/\/+$/, '') + '/',
-      postStatus: 'active',
-      groupName: groupTitle
-    };
   }
 
   // B1: 一鍵捲動掃描目前分頁（https://www.facebook.com/groups/joins/）已加入的所有社團
@@ -918,6 +976,37 @@
 
   chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (request.action === 'PING') {
+      sendResponse({ ok: true });
+      return false;
+    }
+    if (request.action === 'STAGE_IMAGES_BEGIN') {
+      const store = window.__FB_STAGED_IMAGES__;
+      while (store.size >= 2) {
+        const oldestKey = store.keys().next().value;
+        store.delete(oldestKey);
+      }
+      store.set(request.token, []);
+      sendResponse({ ok: true });
+      return false;
+    }
+    if (request.action === 'STAGE_IMAGES_CHUNK') {
+      const store = window.__FB_STAGED_IMAGES__;
+      if (!store.has(request.token)) store.set(request.token, []);
+      const list = store.get(request.token);
+      for (const item of request.items || []) {
+        if (!item || !item.dataUrl) continue;
+        list.push({
+          id: item.id,
+          name: item.name || 'image.jpg',
+          type: item.type || 'image/jpeg',
+          blob: dataUrlToBlob(item.dataUrl)
+        });
+      }
+      sendResponse({ ok: true, count: list.length });
+      return false;
+    }
+    if (request.action === 'STAGE_IMAGES_CLEAR') {
+      window.__FB_STAGED_IMAGES__.delete(request.token);
       sendResponse({ ok: true });
       return false;
     }

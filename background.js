@@ -8,7 +8,7 @@
  * 5. C1/C2/C3: 精準發佈紀錄、賀成交下架一條龍、遠端選擇器規則同步
  */
 
-importScripts('rotation_core.js');
+importScripts('rotation_core.js', 'media_store.js');
 
 const ALARM_ROTATION = 'rotation_step';
 const ALARM_MAINT = 'maint_step';
@@ -257,7 +257,10 @@ async function savePublishedRecord({
 // --- A1: Alarm 驅動不斷線社團輪播排程 ---
 async function updateAndBroadcastRotation(state) {
   await setStorage({ rotationState: state });
-  broadcastMessage({ type: 'ROTATION_STATE', state });
+  broadcastMessage({
+    type: 'ROTATION_STATE',
+    state: RotationCore.buildSlimRotationStateForBroadcast(state)
+  });
 }
 
 async function scheduleNextRotationAlarm(state) {
@@ -309,6 +312,9 @@ async function executeRotationStep() {
       rotationState.status = 'completed';
       rotationState.nextRunAt = null;
       rotationState.lastMessage = `🎉 全部 ${tasks.length} 筆輪播任務已執行完畢！`;
+      if (rotationState.runId) {
+        await MediaStore.deleteImagesByOwner(rotationState.runId).catch(() => {});
+      }
       await updateAndBroadcastRotation(rotationState);
       notifyDesktop('rot_done_' + Date.now(), 'FB 一鍵上架助手', rotationState.lastMessage);
       return;
@@ -326,6 +332,9 @@ async function executeRotationStep() {
     }
 
     const task = tasks[idx];
+    const taskProp = RotationCore.getTaskProperty(rotationState, task) || {};
+    const taskTitle = taskProp.parsed?.title || task.propertyTitle || '物件';
+
     // 檢查同一社團冷卻與單日限制
     const groupCheck = RotationCore.canPostToGroup(task.group.url, groupPostLog || {}, opts, nowMs);
     if (!groupCheck.allowed) {
@@ -343,7 +352,7 @@ async function executeRotationStep() {
     }
 
     rotationState.status = 'running_step';
-    rotationState.lastMessage = `🚀 (${idx + 1}/${tasks.length}) 正在前往「${task.group.name}」填入「${task.property.parsed?.title || '物件'}」...`;
+    rotationState.lastMessage = `🚀 (${idx + 1}/${tasks.length}) 正在前往「${task.group.name}」填入「${taskTitle}」...`;
     await updateAndBroadcastRotation(rotationState);
 
     const tabId = await getOrCreateWorkingTab(rotationState.targetTabId);
@@ -360,30 +369,45 @@ async function executeRotationStep() {
     }
 
     const variedText = await buildPostTextWithOptionalAI(
-      task.property.fullText,
+      taskProp.fullText || '',
       opts,
       customTemplates,
       geminiApiKey
     );
 
-    const payload = {
-      taskId: task.taskId,
-      groupName: task.group.name,
-      parsed: task.property.parsed,
-      fullText: variedText,
-      images: task.property.images || [],
-      autoSubmit: opts.autoSubmit,
-      watchManual: !opts.autoSubmit,
-      antiDupImage: opts.antiDupImage,
-      coverOffset: task.coverOffset || 0
-    };
-
+    let stagedToken = null;
     try {
       await ensureInjected(tabId);
+
+      const rawRefs = Array.isArray(taskProp.imageRefs)
+        ? taskProp.imageRefs
+        : (Array.isArray(taskProp.images) ? taskProp.images : []);
+      const imageIds = rawRefs.map((x) => (typeof x === 'string' ? x : x?.id)).filter(Boolean);
+      const inlineImages = imageIds.length === 0 ? rawRefs.filter((x) => x && x.dataUrl) : [];
+
+      if (imageIds.length > 0) {
+        const staged = await MediaStore.stageImagesToTab(tabId, imageIds);
+        stagedToken = staged.token;
+      }
+
+      const payload = {
+        taskId: task.taskId,
+        groupName: task.group.name,
+        parsed: taskProp.parsed || {},
+        fullText: variedText,
+        images: inlineImages,
+        stagedImageToken: stagedToken,
+        autoSubmit: opts.autoSubmit,
+        watchManual: !opts.autoSubmit,
+        antiDupImage: opts.antiDupImage,
+        coverOffset: task.coverOffset || 0
+      };
+
       const res = await chrome.tabs.sendMessage(tabId, {
         action: 'FILL_GROUP_POST',
         payload
       });
+      stagedToken = null;
 
       // A4: 異常煞車
       if (res?.anomaly) {
@@ -412,9 +436,9 @@ async function executeRotationStep() {
         await recordDailyAndGroupStats(task.group.url, Date.now());
         await savePublishedRecord({
           platform: 'group',
-          title: task.property.parsed?.title,
-          priceWan: task.property.parsed?.priceWan || (task.property.parsed?.price ? String(Math.round(Number(task.property.parsed.price) / 10000)) : ''),
-          roadAddress: task.property.parsed?.roadAddress || task.property.parsed?.location || '',
+          title: taskProp.parsed?.title,
+          priceWan: taskProp.parsed?.priceWan || (taskProp.parsed?.price ? String(Math.round(Number(taskProp.parsed.price) / 10000)) : ''),
+          roadAddress: taskProp.parsed?.roadAddress || taskProp.parsed?.location || '',
           groupName: task.group.name,
           url: res.postUrl || task.group.url,
           postStatus: res.postStatus || 'active',
@@ -422,7 +446,7 @@ async function executeRotationStep() {
           autoDeleteEnabled: opts.autoDeleteEnabled,
           autoDeleteDays: opts.autoDeleteDays,
           autoRepostOnExpire: opts.autoRepostOnExpire,
-          propertyId: task.property.id
+          propertyId: taskProp.id || task.propertyId
         });
 
         rotationState.currentIndex = idx + 1;
@@ -430,6 +454,9 @@ async function executeRotationStep() {
           rotationState.status = 'completed';
           rotationState.nextRunAt = null;
           rotationState.lastMessage = `🎉 全部 ${tasks.length} 個社團已發佈完成並歸檔！`;
+          if (rotationState.runId) {
+            await MediaStore.deleteImagesByOwner(rotationState.runId).catch(() => {});
+          }
           await updateAndBroadcastRotation(rotationState);
           notifyDesktop('rot_all_done_' + Date.now(), 'FB 一鍵上架助手', rotationState.lastMessage);
           return;
@@ -440,6 +467,9 @@ async function executeRotationStep() {
         throw new Error(res?.error || '未知錯誤');
       }
     } catch (err) {
+      if (stagedToken) {
+        chrome.tabs.sendMessage(tabId, { action: 'STAGE_IMAGES_CLEAR', token: stagedToken }).catch(() => {});
+      }
       rotationState.consecutiveFailures = (rotationState.consecutiveFailures || 0) + 1;
       task.status = 'failed';
       task.note = err.message;
@@ -459,6 +489,9 @@ async function executeRotationStep() {
       if (rotationState.currentIndex >= tasks.length) {
         rotationState.status = 'completed';
         rotationState.nextRunAt = null;
+        if (rotationState.runId) {
+          await MediaStore.deleteImagesByOwner(rotationState.runId).catch(() => {});
+        }
         await updateAndBroadcastRotation(rotationState);
       } else {
         await scheduleNextRotationAlarm(rotationState);
@@ -487,14 +520,15 @@ async function handleManualPostCompleted({ taskId, postUrl, postStatus, urlUncer
   const task = tasks[idx];
   if (!task || (taskId && task.taskId !== taskId)) return;
 
+  const taskProp = RotationCore.getTaskProperty(rotationState, task) || {};
   const opts = RotationCore.sanitizeOptions(rotationState.options);
   task.status = 'done';
   await recordDailyAndGroupStats(task.group.url, Date.now());
   await savePublishedRecord({
     platform: 'group',
-    title: task.property.parsed?.title,
-    priceWan: task.property.parsed?.priceWan || (task.property.parsed?.price ? String(Math.round(Number(task.property.parsed.price) / 10000)) : ''),
-    roadAddress: task.property.parsed?.roadAddress || task.property.parsed?.location || '',
+    title: taskProp.parsed?.title,
+    priceWan: taskProp.parsed?.priceWan || (taskProp.parsed?.price ? String(Math.round(Number(taskProp.parsed.price) / 10000)) : ''),
+    roadAddress: taskProp.parsed?.roadAddress || taskProp.parsed?.location || '',
     groupName: task.group.name,
     url: postUrl || task.group.url,
     postStatus: postStatus || 'active',
@@ -502,7 +536,7 @@ async function handleManualPostCompleted({ taskId, postUrl, postStatus, urlUncer
     autoDeleteEnabled: opts.autoDeleteEnabled,
     autoDeleteDays: opts.autoDeleteDays,
     autoRepostOnExpire: opts.autoRepostOnExpire,
-    propertyId: task.property.id
+    propertyId: taskProp.id || task.propertyId
   });
 
   rotationState.currentIndex = idx + 1;
@@ -510,6 +544,9 @@ async function handleManualPostCompleted({ taskId, postUrl, postStatus, urlUncer
     rotationState.status = 'completed';
     rotationState.nextRunAt = null;
     rotationState.lastMessage = `🎉 全部 ${tasks.length} 筆手動確認輪播已處理完畢！`;
+    if (rotationState.runId) {
+      await MediaStore.deleteImagesByOwner(rotationState.runId).catch(() => {});
+    }
     await updateAndBroadcastRotation(rotationState);
     return;
   }
@@ -881,8 +918,34 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       }
 
       const opts = RotationCore.sanitizeOptions(request.options || {});
-      const { tasks, skippedGroups } = RotationCore.buildInterleavedTasks(
-        request.properties || [],
+      const runId = 'rot_' + Date.now();
+      await MediaStore.deleteOwnersByPrefix('rot_', [runId]).catch(() => {});
+
+      // 為輪播建立獨立 IndexedDB 圖片快照，後續編輯草稿或刪除物件庫不影響排程
+      const snapshotProps = [];
+      for (const p of request.properties || []) {
+        if (!p) continue;
+        const rawRefs = Array.isArray(p.imageRefs)
+          ? p.imageRefs
+          : (Array.isArray(p.images) ? p.images : []);
+        const hasLegacyDataUrl = rawRefs.some((img) => img && img.dataUrl && !img.id);
+        let clonedRefs = [];
+        if (hasLegacyDataUrl) {
+          clonedRefs = await MediaStore.migrateLegacyImages(rawRefs, runId);
+        } else {
+          const ids = rawRefs.map((img) => (typeof img === 'string' ? img : img?.id)).filter(Boolean);
+          clonedRefs = ids.length > 0 ? await MediaStore.cloneImagesToOwner(ids, runId) : [];
+        }
+        snapshotProps.push({
+          id: p.id,
+          parsed: p.parsed || {},
+          fullText: p.fullText || '',
+          imageRefs: clonedRefs
+        });
+      }
+
+      const { tasks, propertyMap, skippedGroups } = RotationCore.buildInterleavedTasks(
+        snapshotProps,
         request.groups || [],
         groupPostLog || {},
         opts,
@@ -890,6 +953,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       );
 
       if (tasks.length === 0) {
+        await MediaStore.deleteImagesByOwner(runId).catch(() => {});
         return {
           ok: false,
           error: skippedGroups.length > 0
@@ -900,7 +964,9 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
       const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
       const newState = {
+        runId,
         status: 'waiting_alarm',
+        propertyMap,
         tasks,
         skippedGroups: skippedGroups.map((s) => ({ name: s.group.name, reason: s.reason })),
         currentIndex: 0,
@@ -916,7 +982,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       await updateAndBroadcastRotation(newState);
       await chrome.alarms.clear(ALARM_ROTATION);
       chrome.alarms.create(ALARM_ROTATION, { when: Date.now() + 1500 });
-      return { ok: true, state: newState };
+      return { ok: true, state: RotationCore.buildSlimRotationStateForBroadcast(newState) };
     })().then(sendResponse).catch((e) => sendResponse({ ok: false, error: e.message }));
     return true;
   }
@@ -947,6 +1013,9 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       await chrome.alarms.clear(ALARM_ROTATION);
       const { rotationState } = await getStorage(['rotationState']);
       if (rotationState) {
+        if (rotationState.runId) {
+          await MediaStore.deleteImagesByOwner(rotationState.runId).catch(() => {});
+        }
         rotationState.status = 'stopped';
         rotationState.nextRunAt = null;
         rotationState.lastMessage = '🛑 已中止社團輪播排程。';
@@ -975,7 +1044,11 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 
   if (request.action === 'GET_ROTATION_STATE') {
-    getStorage(['rotationState', 'dailyStats', 'maintState']).then((res) => sendResponse({ ok: true, ...res }));
+    getStorage(['rotationState', 'dailyStats', 'maintState']).then((res) => sendResponse({
+      ok: true,
+      ...res,
+      rotationState: RotationCore.buildSlimRotationStateForBroadcast(res.rotationState)
+    }));
     return true;
   }
 

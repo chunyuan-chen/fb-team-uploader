@@ -22,6 +22,7 @@ function assertEqual(actual, expected, msg) {
 // 載入純邏輯模組
 load('fb-team-uploader/xls_parser.js');
 load('fb-team-uploader/rotation_core.js');
+load('fb-team-uploader/media_store.js');
 
 // --- Test 1: XlsParser ---
 assertEqual(
@@ -86,7 +87,7 @@ const groupLog = {
   }
 };
 
-const { tasks, skippedGroups } = RotationCore.buildInterleavedTasks(props, groups, groupLog, defaultOpts, nowTs);
+const { tasks, propertyMap, skippedGroups } = RotationCore.buildInterleavedTasks(props, groups, groupLog, defaultOpts, nowTs);
 assertEqual(skippedGroups.length, 1, '應略過剛發過的社團2');
 assertEqual(tasks.length, 3, '合格社團應有 3 個任務');
 assertEqual(tasks[0].propertyId, 'p1', '任務0應為物件A');
@@ -94,6 +95,21 @@ assertEqual(tasks[1].propertyId, 'p2', '任務1應交錯為物件B');
 assertEqual(tasks[2].propertyId, 'p1', '任務2應交錯回物件A');
 assertEqual(tasks[0].coverOffset, 0, '物件A第一次首圖偏移應為 0');
 assertEqual(tasks[2].coverOffset, 1, '物件A第二次首圖偏移應輪換為 1');
+assert(!tasks[0].property, 'task 不應重複內嵌完整 property');
+assert(propertyMap.p1 && propertyMap.p2, '應產出 propertyMap 集中保存物件資料');
+const mockRotState = { runId: 'rot_test', status: 'waiting_alarm', currentIndex: 0, total: 3, propertyMap, tasks };
+const resolvedProp = RotationCore.getTaskProperty(mockRotState, tasks[1]);
+assertEqual(resolvedProp.parsed.title, '物件B', 'getTaskProperty 應從 propertyMap 查得正確物件');
+const slimState = RotationCore.buildSlimRotationStateForBroadcast(mockRotState);
+assert(!slimState.tasks && !slimState.propertyMap, '精簡廣播狀態不應包含 tasks 與 propertyMap');
+assertEqual(slimState.total, 3, '精簡廣播狀態應保留總筆數');
+
+// --- Test 3b: MediaStore 純邏輯工具 ---
+const chunks = MediaStore.chunkArray([1, 2, 3, 4, 5, 6, 7], 3);
+assertEqual(chunks.length, 3, '7 個元素以每批 3 個分組應為 3 批');
+assertEqual(chunks[2].length, 1, '最後一批應為 1 個元素');
+const sampleBytes = new Uint8Array([72, 101, 108, 108, 111]); // "Hello"
+assertEqual(MediaStore.arrayBufferToBase64(sampleBytes.buffer), 'SGVsbG8=', 'arrayBufferToBase64 應正確編碼');
 
 // --- Test 4: 跨日與運作時段計算 ---
 const planNormal = RotationCore.computeNextRunTimestamp(nowTs, defaultOpts, { dayKey: todayKey, count: 3 }, () => 0.5);

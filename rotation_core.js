@@ -177,6 +177,7 @@
   /**
    * 建立多物件交錯輪播任務清單 (Round-Robin: P0->G0, P1->G1, P2->G2, P0->G3...)
    * 會自動過濾目前超過單日上限或冷卻中的社團
+   * v3.1: 每個物件資料僅存在 propertyMap 一次（不含圖片本體），task 僅保留引用避免膨脹
    */
   function buildInterleavedTasks(properties = [], groups = [], groupPostLog = {}, options = {}, nowMs = Date.now()) {
     const opts = sanitizeOptions(options);
@@ -196,34 +197,93 @@
     }
 
     if (validProps.length === 0 || eligibleGroups.length === 0) {
-      return { tasks: [], skippedGroups };
+      return { tasks: [], propertyMap: {}, skippedGroups };
     }
 
-    // 交錯分配：每個合格社團輪流配對物件；若物件數多於社團數，會讓每間物件都有對應社團（不超過合格社團數與物件數最大值，但同一輪同一社團不重複塞多物件避免洗版）
+    const propertyMap = {};
+    const resolvedKeys = [];
+    for (let i = 0; i < validProps.length; i++) {
+      const prop = validProps[i];
+      const propKey = prop.id || prop.parsed?.title || String(i);
+      resolvedKeys.push(propKey);
+      if (!propertyMap[propKey]) {
+        const rawImages = Array.isArray(prop.imageRefs)
+          ? prop.imageRefs
+          : (Array.isArray(prop.images) ? prop.images : []);
+        const imageRefs = rawImages.map((img) => ({
+          id: img?.id || '',
+          name: img?.name || 'image.jpg',
+          type: img?.type || 'image/jpeg'
+        }));
+        propertyMap[propKey] = {
+          id: propKey,
+          parsed: prop.parsed || {},
+          fullText: prop.fullText || '',
+          imageRefs,
+          imageCount: rawImages.length || Number(prop.imageCount) || 0
+        };
+      }
+    }
+
+    // 交錯分配：每個合格社團輪流配對物件
     const tasks = [];
     const propCoverCounters = new Map();
 
     for (let i = 0; i < eligibleGroups.length; i++) {
-      const prop = validProps[i % validProps.length];
-      const propKey = prop.id || prop.parsed?.title || String(i % validProps.length);
+      const idxInProps = i % validProps.length;
+      const propKey = resolvedKeys[idxInProps];
+      const propEntry = propertyMap[propKey];
       const countSoFar = propCoverCounters.get(propKey) || 0;
       propCoverCounters.set(propKey, countSoFar + 1);
 
-      const imgLen = Array.isArray(prop.images) ? prop.images.length : 0;
+      const imgLen = propEntry.imageRefs.length || propEntry.imageCount || 0;
       const maxRotate = Math.min(3, Math.max(1, imgLen));
       const coverOffset = opts.rotateCover && imgLen > 1 ? countSoFar % maxRotate : 0;
 
       tasks.push({
         taskId: `task_${nowMs}_${i}`,
         propertyId: propKey,
-        property: prop,
-        group: eligibleGroups[i],
+        propertyTitle: propEntry.parsed?.title || '物件',
+        group: {
+          name: eligibleGroups[i].name || 'FB 社團',
+          url: eligibleGroups[i].url
+        },
         coverOffset,
         status: 'pending'
       });
     }
 
-    return { tasks, skippedGroups };
+    return { tasks, propertyMap, skippedGroups };
+  }
+
+  /**
+   * 依任務取得對應物件資料（優先從 propertyMap 查找，相容舊版 task.property）
+   */
+  function getTaskProperty(rotationState, task) {
+    if (!task) return null;
+    if (rotationState && rotationState.propertyMap && task.propertyId && rotationState.propertyMap[task.propertyId]) {
+      return rotationState.propertyMap[task.propertyId];
+    }
+    return task.property || null;
+  }
+
+  /**
+   * 產生專供 UI 儀表板顯示的精簡輪播狀態（絕不含 tasks 與 propertyMap）
+   */
+  function buildSlimRotationStateForBroadcast(state) {
+    if (!state || typeof state !== 'object') return null;
+    return {
+      runId: state.runId || null,
+      status: state.status || 'idle',
+      currentIndex: Number(state.currentIndex) || 0,
+      total: Number(state.total) || (Array.isArray(state.tasks) ? state.tasks.length : 0),
+      nextRunAt: state.nextRunAt || null,
+      lastMessage: state.lastMessage || '',
+      consecutiveFailures: Number(state.consecutiveFailures) || 0,
+      startedAt: state.startedAt || null,
+      skippedGroups: Array.isArray(state.skippedGroups) ? state.skippedGroups : [],
+      options: state.options || null
+    };
   }
 
   /**
@@ -416,6 +476,8 @@
     sanitizeOptions,
     canPostToGroup,
     buildInterleavedTasks,
+    getTaskProperty,
+    buildSlimRotationStateForBroadcast,
     computeNextRunTimestamp,
     isWithinActiveHours,
     buildVariedPostText,

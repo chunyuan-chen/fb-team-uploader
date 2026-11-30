@@ -1,7 +1,7 @@
 /**
- * sidepanel.js (v3.0)
- * 1. 本機物件資料夾讀取（Case Study Excel / txt / 資料夾名稱備援）＋自動壓縮照片（最長邊 1600px, JPEG 82%）
- * 2. 所有編輯、草稿、物件庫、社團清單與勾選狀態、風控設定、名片皆即時存於 chrome.storage.local，重開不遺失
+ * sidepanel.js (v3.1)
+ * 1. 本機物件資料夾讀取（Case Study Excel / txt / 資料夾名稱備援）＋低記憶體壓縮（主圖最長邊 1280px Blob + 160px 縮圖）
+ * 2. 照片二進位統一存於 IndexedDB (MediaStore)，chrome.storage.local 僅保存輕量引用，徹底解決 64MiB 與記憶體爆炸問題
  * 3. 支援 B1 一鍵掃描已加入社團（預設未勾選，由夥伴自行挑選）、多物件交錯輪播與即時儀表板
  * 4. 支援 C1/C2 紀錄篩選、7天刪文倒數、賀成交下架一條龍、C3 遠端規則更新
  */
@@ -45,6 +45,8 @@
   let draftSaveTimer = null;
   let countdownInterval = null;
   let latestRotationState = null;
+  let draftThumbCache = new Map();
+  let draftObjectUrls = [];
 
   // --- Tabs ---
   document.querySelectorAll('.tab-btn').forEach((btn) => {
@@ -68,12 +70,43 @@
     return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
   }
 
-  function compressImageFile(file, maxDim = 1600, quality = 0.82) {
+  function clearDraftThumbCache() {
+    for (const url of draftObjectUrls) {
+      try { URL.revokeObjectURL(url); } catch {}
+    }
+    draftObjectUrls = [];
+    draftThumbCache.clear();
+  }
+
+  async function hydrateDraftThumbs(imageRefs = []) {
+    if (!Array.isArray(imageRefs) || imageRefs.length === 0) return;
+    const missingIds = imageRefs
+      .map((x) => x?.id)
+      .filter((id) => id && !draftThumbCache.has(id));
+    if (missingIds.length === 0) return;
+
+    const thumbs = await MediaStore.getThumbsByIds(missingIds);
+    for (const t of thumbs) {
+      if (t.thumbDataUrl) {
+        draftThumbCache.set(t.id, t.thumbDataUrl);
+      } else {
+        const fullRec = await MediaStore.getImageById(t.id);
+        if (fullRec?.blob) {
+          const objUrl = URL.createObjectURL(fullRec.blob);
+          draftObjectUrls.push(objUrl);
+          draftThumbCache.set(t.id, objUrl);
+        }
+      }
+    }
+  }
+
+  // v3.1: 產生 1280px 二進位 Blob 主圖與 160px 小縮圖，直接寫入 IndexedDB 避免佔用記憶體
+  function compressImageToRecord(file, ownerId = '__current__', maxDim = 1280, quality = 0.78) {
     return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const img = new Image();
-        img.onload = () => {
+      const srcUrl = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = async () => {
+        try {
           let w = img.width;
           let h = img.height;
           if (w > maxDim || h > maxDim) {
@@ -90,18 +123,60 @@
           canvas.height = h;
           const ctx = canvas.getContext('2d');
           ctx.drawImage(img, 0, 0, w, h);
-          const dataUrl = canvas.toDataURL('image/jpeg', quality);
-          resolve({
-            name: file.name.replace(/\.[^.]+$/, '') + '.jpg',
-            type: 'image/jpeg',
-            dataUrl
+
+          // 產出 160px 極小縮圖供側邊欄預覽
+          const thumbMax = 160;
+          let tw = w;
+          let th = h;
+          if (tw > thumbMax || th > thumbMax) {
+            if (tw >= th) {
+              th = Math.round((th * thumbMax) / tw);
+              tw = thumbMax;
+            } else {
+              tw = Math.round((tw * thumbMax) / th);
+              th = thumbMax;
+            }
+          }
+          const tCanvas = document.createElement('canvas');
+          tCanvas.width = tw;
+          tCanvas.height = th;
+          tCanvas.getContext('2d').drawImage(canvas, 0, 0, tw, th);
+          const thumbDataUrl = tCanvas.toDataURL('image/jpeg', 0.6);
+
+          URL.revokeObjectURL(srcUrl);
+
+          const blob = await new Promise((resBlob) => {
+            canvas.toBlob((b) => resBlob(b), 'image/jpeg', quality);
           });
-        };
-        img.onerror = () => reject(new Error(`無法讀取圖片：${file.name}`));
-        img.src = reader.result;
+          if (!blob) throw new Error(`無法壓縮圖片：${file.name}`);
+
+          const cleanName = file.name.replace(/\.[^.]+$/, '') + '.jpg';
+          const id = MediaStore.genImageId('img');
+          await MediaStore.putImage({
+            id,
+            ownerId,
+            name: cleanName,
+            type: 'image/jpeg',
+            blob,
+            thumbDataUrl,
+            size: blob.size,
+            createdAt: Date.now()
+          });
+
+          resolve({
+            ref: { id, name: cleanName, type: 'image/jpeg' },
+            thumbDataUrl
+          });
+        } catch (err) {
+          try { URL.revokeObjectURL(srcUrl); } catch {}
+          reject(err);
+        }
       };
-      reader.onerror = () => reject(new Error(`無法載入檔案：${file.name}`));
-      reader.readAsDataURL(file);
+      img.onerror = () => {
+        try { URL.revokeObjectURL(srcUrl); } catch {}
+        reject(new Error(`無法讀取圖片：${file.name}`));
+      };
+      img.src = srcUrl;
     });
   }
 
@@ -253,8 +328,9 @@
       item.draggable = true;
       item.dataset.idx = idx;
 
+      const thumbSrc = draftThumbCache.get(img.id) || img.dataUrl || '';
       item.innerHTML = `
-        <img src="${img.dataUrl}" alt="${img.name}" />
+        <img src="${thumbSrc}" alt="${img.name}" />
         <button type="button" class="thumb-star" title="設為首圖">⭐</button>
         <button type="button" class="thumb-del" title="刪除此照片">✕</button>
         <span class="thumb-idx">${idx === 0 ? '首圖' : `#${idx + 1}`}</span>
@@ -262,7 +338,11 @@
 
       item.querySelector('.thumb-del').addEventListener('click', (e) => {
         e.stopPropagation();
-        currentDraft.images.splice(idx, 1);
+        const [removed] = currentDraft.images.splice(idx, 1);
+        if (removed?.id) {
+          draftThumbCache.delete(removed.id);
+          MediaStore.deleteImageById(removed.id).catch(() => {});
+        }
         renderThumbs();
         scheduleSaveDraft();
       });
@@ -349,7 +429,9 @@
     for (const f of files) {
       if (currentDraft.images.length >= MAX_FOLDER_IMAGES) break;
       try {
-        currentDraft.images.push(await compressImageFile(f));
+        const { ref, thumbDataUrl } = await compressImageToRecord(f, '__current__');
+        currentDraft.images.push(ref);
+        draftThumbCache.set(ref.id, thumbDataUrl);
       } catch (err) {
         console.warn(err);
       }
@@ -360,9 +442,11 @@
     e.target.value = '';
   });
 
-  el('btnClearPhotos').addEventListener('click', () => {
+  el('btnClearPhotos').addEventListener('click', async () => {
     if (currentDraft.images.length === 0) return;
     if (!confirm('確定要清空目前載入的所有照片嗎？')) return;
+    await MediaStore.deleteImagesByOwner('__current__').catch(() => {});
+    clearDraftThumbCache();
     currentDraft.images = [];
     renderThumbs();
     scheduleSaveDraft();
@@ -403,10 +487,17 @@
       parsed = parseFolderNameFallback(folderName);
     }
 
+    await MediaStore.deleteImagesByOwner('__current__').catch(() => {});
+    clearDraftThumbCache();
+
     const images = [];
-    for (const imgF of imageFiles) {
+    for (let i = 0; i < imageFiles.length; i++) {
+      const imgF = imageFiles[i];
+      el('folderStatus').textContent = `⏳ 正在處理照片（${i + 1} / ${imageFiles.length}）...`;
       try {
-        images.push(await compressImageFile(imgF));
+        const { ref, thumbDataUrl } = await compressImageToRecord(imgF, '__current__');
+        images.push(ref);
+        draftThumbCache.set(ref.id, thumbDataUrl);
       } catch (err) {
         console.warn(err);
       }
@@ -453,8 +544,23 @@
         </div>
       `;
 
-      row.querySelector('.lib-load-btn').addEventListener('click', () => {
-        currentDraft = JSON.parse(JSON.stringify(item));
+      row.querySelector('.lib-load-btn').addEventListener('click', async () => {
+        await MediaStore.deleteImagesByOwner('__current__').catch(() => {});
+        clearDraftThumbCache();
+
+        const libIds = (item.images || []).map((x) => x?.id).filter(Boolean);
+        let clonedRefs = [];
+        if (libIds.length > 0) {
+          clonedRefs = await MediaStore.cloneImagesToOwner(libIds, '__current__');
+        } else if ((item.images || []).some((x) => x && x.dataUrl)) {
+          clonedRefs = await MediaStore.migrateLegacyImages(item.images, '__current__');
+        }
+
+        currentDraft = {
+          ...JSON.parse(JSON.stringify(item)),
+          images: clonedRefs
+        };
+        await hydrateDraftThumbs(currentDraft.images);
         el('folderStatus').textContent = `✅ 已從物件庫載入「${currentDraft.parsed?.title || '物件'}」`;
         syncDraftToUI();
         scheduleSaveDraft();
@@ -462,6 +568,7 @@
 
       row.querySelector('.lib-del-btn').addEventListener('click', async () => {
         if (!confirm(`確定要從物件庫移除「${item.parsed?.title || '此物件'}」嗎？`)) return;
+        await MediaStore.deleteImagesByOwner(item.id).catch(() => {});
         propertyLibrary = propertyLibrary.filter((p) => p.id !== item.id);
         selectedRotationPropIds.delete(item.id);
         await chrome.storage.local.set({ propertyLibrary });
@@ -480,14 +587,28 @@
       return;
     }
     const existingIdx = propertyLibrary.findIndex((p) => p.parsed?.title === payload.parsed.title);
+    const entryId = existingIdx >= 0 ? propertyLibrary[existingIdx].id : 'lib_' + Date.now();
+
+    if (existingIdx >= 0) {
+      await MediaStore.deleteImagesByOwner(entryId).catch(() => {});
+    }
+
+    const curIds = (currentDraft.images || []).map((x) => x?.id).filter(Boolean);
+    let clonedRefs = [];
+    if (curIds.length > 0) {
+      clonedRefs = await MediaStore.cloneImagesToOwner(curIds, entryId);
+    } else if ((currentDraft.images || []).some((x) => x && x.dataUrl)) {
+      clonedRefs = await MediaStore.migrateLegacyImages(currentDraft.images, entryId);
+    }
+
     const entry = {
-      id: existingIdx >= 0 ? propertyLibrary[existingIdx].id : 'lib_' + Date.now(),
+      id: entryId,
       folderName: currentDraft.folderName,
       parsed: payload.parsed,
       fullTextOverride: payload.fullText,
       appendCard: el('chkAppendCard').checked,
       mpMode: payload.mode,
-      images: currentDraft.images.slice(),
+      images: clonedRefs,
       savedAt: Date.now()
     };
 
@@ -551,17 +672,31 @@
 
   el('btnFillMarketplace').addEventListener('click', async () => {
     const payload = buildPayloadFromUI();
-    if (payload.mode === 'sale' && payload.images.length > MP_SALE_PHOTO_LIMIT) {
-      payload.images = payload.images.slice(0, MP_SALE_PHOTO_LIMIT);
-    }
+    const limit = payload.mode === 'sale' ? MP_SALE_PHOTO_LIMIT : undefined;
+    const imageIds = (payload.images || []).map((x) => x?.id).filter(Boolean);
     const targetUrl = payload.mode === 'rental'
       ? 'https://www.facebook.com/marketplace/create/rental'
       : 'https://www.facebook.com/marketplace/create/item';
 
-    showUploadLog('⏳ 正在自動跳轉到 Marketplace 並填寫欄位...');
+    showUploadLog('⏳ 正在自動跳轉到 Marketplace 並分批傳送照片與欄位...');
     const tabId = await getActiveFbTabOrCreate(targetUrl);
     await ensureContentReady(tabId);
-    const res = await chrome.tabs.sendMessage(tabId, { action: 'FILL_MARKETPLACE', payload });
+
+    let stagedToken = null;
+    if (imageIds.length > 0) {
+      const staged = await MediaStore.stageImagesToTab(tabId, imageIds, { limit });
+      stagedToken = staged.token;
+    } else if (limit && payload.images.length > limit) {
+      payload.images = payload.images.slice(0, limit);
+    }
+
+    const sendPayload = {
+      ...payload,
+      stagedImageToken: stagedToken,
+      images: imageIds.length > 0 ? [] : payload.images
+    };
+
+    const res = await chrome.tabs.sendMessage(tabId, { action: 'FILL_MARKETPLACE', payload: sendPayload });
     if (res?.ok) {
       showUploadLog(`✅ 已填入：${(res.filled || []).join('、')} ＋ ${res.imgCount || 0} 張照片。請在臉書畫面確認後自己勾選同步社團並按「發佈」！`);
     } else {
@@ -580,9 +715,23 @@
     payload.autoSubmit = false;
     payload.watchManual = false;
 
+    const imageIds = (payload.images || []).map((x) => x?.id).filter(Boolean);
     showUploadLog('⏳ 正在填入目前開啟的 FB 社團貼文...');
     await ensureContentReady(tab.id);
-    const res = await chrome.tabs.sendMessage(tab.id, { action: 'FILL_GROUP_POST', payload });
+
+    let stagedToken = null;
+    if (imageIds.length > 0) {
+      const staged = await MediaStore.stageImagesToTab(tab.id, imageIds);
+      stagedToken = staged.token;
+    }
+
+    const sendPayload = {
+      ...payload,
+      stagedImageToken: stagedToken,
+      images: imageIds.length > 0 ? [] : payload.images
+    };
+
+    const res = await chrome.tabs.sendMessage(tab.id, { action: 'FILL_GROUP_POST', payload: sendPayload });
     if (res?.ok) {
       showUploadLog(`✅ 社團圖文填入完成（${res.imgCount ?? 0} 張照片）！請確認後按下「發佈」。`);
       chrome.runtime.sendMessage({
@@ -966,15 +1115,31 @@
   }
 
   el('btnStartQueue').addEventListener('click', async () => {
+    const toImageRefs = (imgs) => (imgs || []).map((x) => ({
+      id: x?.id || '',
+      name: x?.name || 'image.jpg',
+      type: x?.type || 'image/jpeg'
+    })).filter((x) => x.id);
+
     const selectedProps = [];
     if (selectedRotationPropIds.has('__current__') && (currentDraft.parsed?.title || currentDraft.fullTextOverride)) {
       const p = buildPayloadFromUI();
-      selectedProps.push({ id: '__current__', parsed: p.parsed, fullText: p.fullText, images: p.images });
+      selectedProps.push({
+        id: '__current__',
+        parsed: p.parsed,
+        fullText: p.fullText,
+        imageRefs: toImageRefs(p.images)
+      });
     }
     propertyLibrary.forEach((item) => {
       if (selectedRotationPropIds.has(item.id)) {
         const fullText = item.fullTextOverride || composeFullText(item.parsed?.body, item.appendCard !== false);
-        selectedProps.push({ id: item.id, parsed: item.parsed, fullText, images: item.images || [] });
+        selectedProps.push({
+          id: item.id,
+          parsed: item.parsed,
+          fullText,
+          imageRefs: toImageRefs(item.images)
+        });
       }
     });
 
@@ -1289,12 +1454,37 @@
 
     if (data.activeDraft) {
       currentDraft = data.activeDraft;
+      if (Array.isArray(currentDraft.images) && currentDraft.images.some((x) => x && x.dataUrl)) {
+        currentDraft.images = await MediaStore.migrateLegacyImages(currentDraft.images, '__current__');
+        await chrome.storage.local.set({ activeDraft: currentDraft });
+      }
+      await hydrateDraftThumbs(currentDraft.images || []);
       if (currentDraft.folderName) {
         el('folderStatus').textContent = `✅ 已自動還原上次物件「${currentDraft.folderName}」（${(currentDraft.images || []).length} 張照片）`;
       }
     }
 
     propertyLibrary = Array.isArray(data.propertyLibrary) ? data.propertyLibrary : [];
+    let libMigrated = false;
+    for (const item of propertyLibrary) {
+      if (item && Array.isArray(item.images) && item.images.some((x) => x && x.dataUrl)) {
+        item.images = await MediaStore.migrateLegacyImages(item.images, item.id);
+        libMigrated = true;
+      }
+    }
+    if (libMigrated) {
+      await chrome.storage.local.set({ propertyLibrary });
+    }
+
+    let slimRotationState = data.rotationState || null;
+    if (slimRotationState && Array.isArray(slimRotationState.tasks) && slimRotationState.tasks.some((t) => t && t.property)) {
+      const isInactive = ['idle', 'completed', 'stopped', 'blocked_anomaly'].includes(slimRotationState.status);
+      if (isInactive) {
+        slimRotationState = RotationCore.buildSlimRotationStateForBroadcast(slimRotationState);
+        await chrome.storage.local.set({ rotationState: slimRotationState });
+      }
+    }
+
     savedGroups = Array.isArray(data.savedGroups) ? data.savedGroups : [];
     groupPostLog = data.groupPostLog || {};
     dailyStats = data.dailyStats || { dayKey: '', count: 0 };
@@ -1319,7 +1509,7 @@
     renderPropertyLibrary();
     renderGroupList();
     renderRecords();
-    renderRotationState(data.rotationState || null);
+    renderRotationState(RotationCore.buildSlimRotationStateForBroadcast(slimRotationState));
 
     if (data.maintState && data.maintState.running) {
       el('maintControlBar').classList.remove('hidden');
