@@ -13,6 +13,17 @@
 
   const el = (id) => document.getElementById(id);
 
+  const SVG_STAR = '<svg class="ico-xs" viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" /></svg>';
+  const SVG_CLOSE = '<svg class="ico-xs" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>';
+  const SVG_TRASH = '<svg class="ico-xs" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6" /><path d="M19 6l-1 14H6L5 6" /><path d="M10 11v6" /><path d="M14 11v6" /></svg>';
+  const SVG_HOME = '<svg class="ico-xs" viewBox="0 0 24 24"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>';
+  const SVG_CHAT = '<svg class="ico-xs" viewBox="0 0 24 24"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" /></svg>';
+  const SVG_CHECK_CIRCLE = '<svg class="ico-sm" viewBox="0 0 24 24"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" /><polyline points="22 4 12 14.01 9 11.01" /></svg>';
+  const SVG_CLOCK = '<svg class="ico-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><polyline points="12 7 12 12 15 14" /></svg>';
+  const SVG_PRICE = '<svg class="ico-xs" viewBox="0 0 24 24"><line x1="12" y1="1" x2="12" y2="23" /><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" /></svg>';
+  const SVG_COMMENT = '<svg class="ico-xs" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>';
+  const SVG_AWARD = '<svg class="ico-xs" viewBox="0 0 24 24"><circle cx="12" cy="8" r="7" /><polyline points="8.21 13.89 7 23 12 20 17 23 15.79 13.88" /></svg>';
+
   let currentDraft = {
     id: 'draft_current',
     folderName: '',
@@ -204,7 +215,7 @@
   function showUploadLog(msg, isError = false) {
     const box = el('uploadLog');
     box.classList.remove('hidden');
-    box.style.background = isError ? '#991b1b' : '#1f2937';
+    box.classList.toggle('is-anomaly', Boolean(isError));
     box.textContent = msg;
   }
 
@@ -331,8 +342,8 @@
       const thumbSrc = draftThumbCache.get(img.id) || img.dataUrl || '';
       item.innerHTML = `
         <img src="${thumbSrc}" alt="${img.name}" />
-        <button type="button" class="thumb-star" title="設為首圖">⭐</button>
-        <button type="button" class="thumb-del" title="刪除此照片">✕</button>
+        <button type="button" class="thumb-star" title="設為首圖">${SVG_STAR}</button>
+        <button type="button" class="thumb-del" title="刪除此照片">${SVG_CLOSE}</button>
         <span class="thumb-idx">${idx === 0 ? '首圖' : `#${idx + 1}`}</span>
       `;
 
@@ -408,6 +419,20 @@
     scheduleSaveDraft();
   });
 
+  el('btnCopyFullText')?.addEventListener('click', async () => {
+    const txt = el('fieldFullText').value;
+    if (!txt) return;
+    try {
+      await navigator.clipboard.writeText(txt);
+      const btn = el('btnCopyFullText');
+      const labelSpan = btn.querySelector('span');
+      if (labelSpan) {
+        labelSpan.textContent = '已複製';
+        setTimeout(() => { labelSpan.textContent = '複製'; }, 1500);
+      }
+    } catch {}
+  });
+
   el('chkAppendCard').addEventListener('change', () => {
     currentDraft.appendCard = el('chkAppendCard').checked;
     currentDraft.fullTextOverride = null;
@@ -425,7 +450,7 @@
   el('addPhotoInput').addEventListener('change', async (e) => {
     const files = Array.from(e.target.files || []).filter((f) => f.type.startsWith('image/'));
     if (files.length === 0) return;
-    el('folderStatus').textContent = `⏳ 正在壓縮新增 ${files.length} 張照片...`;
+    el('folderStatus').textContent = `正在壓縮新增 ${files.length} 張照片...`;
     for (const f of files) {
       if (currentDraft.images.length >= MAX_FOLDER_IMAGES) break;
       try {
@@ -436,7 +461,7 @@
         console.warn(err);
       }
     }
-    el('folderStatus').textContent = `✅ 目前共 ${currentDraft.images.length} 張照片`;
+    el('folderStatus').textContent = `目前共 ${currentDraft.images.length} 張照片`;
     syncDraftToUI();
     scheduleSaveDraft();
     e.target.value = '';
@@ -461,7 +486,7 @@
 
     const relPath = files[0].webkitRelativePath || '';
     const folderName = relPath.split('/')[0] || '已選取資料夾';
-    el('folderStatus').textContent = `⏳ 正在解析「${folderName}」與壓縮照片...`;
+    el('folderStatus').textContent = `正在解析「${folderName}」與壓縮照片...`;
 
     const xlsFile = files.find((f) => /\.(xls|xlsx)$/i.test(f.name) && !f.name.startsWith('~$'));
     const txtFile = files.find((f) => /\.txt$/i.test(f.name));
@@ -493,7 +518,7 @@
     const images = [];
     for (let i = 0; i < imageFiles.length; i++) {
       const imgF = imageFiles[i];
-      el('folderStatus').textContent = `⏳ 正在處理照片（${i + 1} / ${imageFiles.length}）...`;
+      el('folderStatus').textContent = `正在處理照片（${i + 1} / ${imageFiles.length}）...`;
       try {
         const { ref, thumbDataUrl } = await compressImageToRecord(imgF, '__current__');
         images.push(ref);
@@ -513,7 +538,7 @@
       fullTextOverride: null
     };
 
-    el('folderStatus').textContent = `✅ 已載入「${folderName}」（${images.length} 張照片）`;
+    el('folderStatus').textContent = `已載入「${folderName}」（${images.length} 張照片）`;
     syncDraftToUI();
     scheduleSaveDraft();
   });
@@ -525,7 +550,7 @@
     listEl.innerHTML = '';
 
     if (propertyLibrary.length === 0) {
-      listEl.innerHTML = '<div class="hint-text" style="margin-top:0;">尚未儲存任何物件。載入資料夾後按上方「💾 存進物件庫」，就能一次排程多間物件交錯輪播。</div>';
+      listEl.innerHTML = '<div class="hint-text" style="margin-top:0;">尚未儲存任何物件。載入資料夾後按「存進物件庫」，即可一次排程多間物件交錯輪播。</div>';
       return;
     }
 
@@ -535,12 +560,12 @@
       const priceLabel = item.parsed?.priceWan ? `${Number(item.parsed.priceWan).toLocaleString()} 萬` : '';
       row.innerHTML = `
         <div class="lib-item-info">
-          <div class="lib-item-title">🏡 ${item.parsed?.title || '未命名物件'}</div>
-          <div class="lib-item-sub">${priceLabel} ｜ ${item.parsed?.roadAddress || item.parsed?.location || ''} ｜ ${(item.images || []).length} 張照</div>
+          <div class="lib-item-title">${item.parsed?.title || '未命名物件'}</div>
+          <div class="lib-item-sub">${priceLabel} | ${item.parsed?.roadAddress || item.parsed?.location || ''} | ${(item.images || []).length} 張照</div>
         </div>
         <div class="lib-item-actions">
           <button type="button" class="mini-pill lib-load-btn">載入</button>
-          <button type="button" class="del-btn lib-del-btn" title="刪除">✕</button>
+          <button type="button" class="icon-btn lib-del-btn" title="刪除物件">${SVG_TRASH}</button>
         </div>
       `;
 
@@ -561,7 +586,7 @@
           images: clonedRefs
         };
         await hydrateDraftThumbs(currentDraft.images);
-        el('folderStatus').textContent = `✅ 已從物件庫載入「${currentDraft.parsed?.title || '物件'}」`;
+        el('folderStatus').textContent = `已從物件庫載入「${currentDraft.parsed?.title || '物件'}」`;
         syncDraftToUI();
         scheduleSaveDraft();
       });
@@ -571,7 +596,10 @@
         await MediaStore.deleteImagesByOwner(item.id).catch(() => {});
         propertyLibrary = propertyLibrary.filter((p) => p.id !== item.id);
         selectedRotationPropIds.delete(item.id);
-        await chrome.storage.local.set({ propertyLibrary });
+        await chrome.storage.local.set({
+          propertyLibrary,
+          selectedRotationPropIds: Array.from(selectedRotationPropIds)
+        });
         renderPropertyLibrary();
         renderRotationPropertyList();
       });
@@ -625,7 +653,7 @@
     });
     renderPropertyLibrary();
     renderRotationPropertyList();
-    showUploadLog(`💾 已將「${payload.parsed.title}」存進物件庫！可至「📢 輪播」分頁進行多物件交錯排程。`);
+    showUploadLog(`已將「${payload.parsed.title}」存進物件庫，可至「輪播」分頁進行多物件交錯排程。`);
   });
 
   // --- Tab 1 執行單次填表 ---
@@ -678,7 +706,7 @@
       ? 'https://www.facebook.com/marketplace/create/rental'
       : 'https://www.facebook.com/marketplace/create/item';
 
-    showUploadLog('⏳ 正在自動跳轉到 Marketplace 並分批傳送照片與欄位...');
+    showUploadLog('正在自動跳轉到 Marketplace 並分批傳送照片與欄位...');
     const tabId = await getActiveFbTabOrCreate(targetUrl);
     await ensureContentReady(tabId);
 
@@ -698,16 +726,16 @@
 
     const res = await chrome.tabs.sendMessage(tabId, { action: 'FILL_MARKETPLACE', payload: sendPayload });
     if (res?.ok) {
-      showUploadLog(`✅ 已填入：${(res.filled || []).join('、')} ＋ ${res.imgCount || 0} 張照片。請在臉書畫面確認後自己勾選同步社團並按「發佈」！`);
+      showUploadLog(`已填入：${(res.filled || []).join('、')} ＋ ${res.imgCount || 0} 張照片。請在臉書畫面確認後勾選同步社團並按「發佈」。`);
     } else {
-      showUploadLog(`❌ 填入失敗：${res?.error || '請確認已登入 Facebook'}`, true);
+      showUploadLog(`填入失敗：${res?.error || '請確認已登入 Facebook'}`, true);
     }
   });
 
   el('btnFillCurrentGroup').addEventListener('click', async () => {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab?.id || !tab.url?.includes('facebook.com/groups/')) {
-      showUploadLog('⚠️ 請先在左側瀏覽器打開任一個 Facebook 社團頁面！', true);
+      showUploadLog('請先在左側瀏覽器打開任一個 Facebook 社團頁面！', true);
       return;
     }
     const payload = buildPayloadFromUI();
@@ -716,7 +744,7 @@
     payload.watchManual = false;
 
     const imageIds = (payload.images || []).map((x) => x?.id).filter(Boolean);
-    showUploadLog('⏳ 正在填入目前開啟的 FB 社團貼文...');
+    showUploadLog('正在填入目前開啟的 FB 社團貼文...');
     await ensureContentReady(tab.id);
 
     let stagedToken = null;
@@ -733,7 +761,7 @@
 
     const res = await chrome.tabs.sendMessage(tab.id, { action: 'FILL_GROUP_POST', payload: sendPayload });
     if (res?.ok) {
-      showUploadLog(`✅ 社團圖文填入完成（${res.imgCount ?? 0} 張照片）！請確認後按下「發佈」。`);
+      showUploadLog(`社團圖文填入完成（${res.imgCount ?? 0} 張照片），請確認後按下「發佈」。`);
       chrome.runtime.sendMessage({
         type: 'RECORD_PUBLISHED_ITEM',
         record: {
@@ -748,11 +776,43 @@
         }
       }).catch(() => {});
     } else {
-      showUploadLog(`❌ 填入失敗：${res?.error || '未知錯誤'}`, true);
+      showUploadLog(`填入失敗：${res?.error || '未知錯誤'}`, true);
     }
   });
 
   // --- Tab 2: 輪播物件選取 & 社團清單 (B1 + 完整儲存) ---
+  async function clearCurrentDraftFromRotation() {
+    if (!confirm('確定要清除目前編輯中的草稿（含照片與欄位）嗎？不會影響已存進物件庫的物件。')) return;
+    await MediaStore.deleteImagesByOwner('__current__').catch(() => {});
+    clearDraftThumbCache();
+    currentDraft = {
+      id: 'draft_current',
+      folderName: '',
+      parsed: {
+        title: '',
+        price: '',
+        priceWan: '',
+        area: '',
+        bedrooms: '',
+        bathrooms: '',
+        location: '',
+        roadAddress: '',
+        body: ''
+      },
+      images: [],
+      appendCard: true,
+      mpMode: currentDraft.mpMode || 'sale',
+      fullTextOverride: null
+    };
+    selectedRotationPropIds.delete('__current__');
+    await chrome.storage.local.set({
+      activeDraft: currentDraft,
+      selectedRotationPropIds: Array.from(selectedRotationPropIds)
+    });
+    el('folderStatus').textContent = '支援 Case Study (.xls/.xlsx)、.txt 文案與物件照片（自動記憶草稿）';
+    syncDraftToUI();
+  }
+
   function renderRotationPropertyList() {
     const container = el('rotPropertyList');
     if (!container) return;
@@ -781,7 +841,7 @@
     });
 
     if (candidates.length === 0) {
-      container.innerHTML = '<div class="hint-text" style="margin-top:0;">請先到「📂 上架」選擇物件資料夾或存進物件庫。</div>';
+      container.innerHTML = '<div class="hint-text" style="margin-top:0;">請先到「上架」分頁選擇物件資料夾或存進物件庫。</div>';
       el('rotPropSelectedCount').textContent = '0 間';
       return;
     }
@@ -792,12 +852,16 @@
       if (isChecked) selectedCount++;
       const row = document.createElement('div');
       row.className = 'group-item';
+      const delTitle = item.id === '__current__' ? '清除目前草稿' : '從物件庫刪除此物件';
       row.innerHTML = `
         <label>
           <input type="checkbox" ${isChecked ? 'checked' : ''} />
           <span class="group-name-txt">${item.labelPrefix}${item.parsed?.title || '未命名物件'}</span>
         </label>
-        <span class="hint-text" style="margin-top:0; font-size:11px;">${(item.images || []).length} 張照</span>
+        <div class="group-meta-right">
+          <span class="prop-count-chip mono">${(item.images || []).length} 張</span>
+          <button type="button" class="icon-btn rot-prop-del-btn" title="${delTitle}">${SVG_TRASH}</button>
+        </div>
       `;
       row.querySelector('input').addEventListener('change', async (e) => {
         if (e.target.checked) selectedRotationPropIds.add(item.id);
@@ -805,6 +869,24 @@
         await chrome.storage.local.set({ selectedRotationPropIds: Array.from(selectedRotationPropIds) });
         renderRotationPropertyList();
       });
+
+      row.querySelector('.rot-prop-del-btn').addEventListener('click', async () => {
+        if (item.id === '__current__') {
+          await clearCurrentDraftFromRotation();
+          return;
+        }
+        if (!confirm(`確定要從物件庫永久刪除「${item.parsed?.title || '此物件'}」嗎？`)) return;
+        await MediaStore.deleteImagesByOwner(item.id).catch(() => {});
+        propertyLibrary = propertyLibrary.filter((p) => p.id !== item.id);
+        selectedRotationPropIds.delete(item.id);
+        await chrome.storage.local.set({
+          propertyLibrary,
+          selectedRotationPropIds: Array.from(selectedRotationPropIds)
+        });
+        renderPropertyLibrary();
+        renderRotationPropertyList();
+      });
+
       container.appendChild(row);
     });
     el('rotPropSelectedCount').textContent = `${selectedCount} 間`;
@@ -828,7 +910,7 @@
 
     const visible = getFilteredGroups();
     if (visible.length === 0) {
-      listEl.innerHTML = `<div class="hint-text" style="margin-top:0;">${savedGroups.length === 0 ? '尚未建立社團清單，可點擊上方「🔍 一鍵掃描我已加入的 FB 社團」。' : '找不到符合關鍵字的社團。'}</div>`;
+      listEl.innerHTML = `<div class="hint-text" style="margin-top:0;">${savedGroups.length === 0 ? '尚未建立社團清單，可點擊上方「一鍵掃描我已加入的 FB 社團」。' : '找不到符合關鍵字的社團。'}</div>`;
       return;
     }
 
@@ -845,7 +927,7 @@
         <div class="group-meta-right">
           ${!check.allowed ? `<span class="group-cd-tag" title="${check.reason}">冷卻中</span>` : ''}
           <button type="button" class="group-tag" title="點擊編輯分組標籤">${g.tag || '+標籤'}</button>
-          <button type="button" class="del-btn" title="刪除社團">✕</button>
+          <button type="button" class="icon-btn del-btn" title="刪除社團">${SVG_TRASH}</button>
         </div>
       `;
 
@@ -916,9 +998,9 @@
       savedGroups = Array.from(map.values());
       await chrome.storage.local.set({ savedGroups });
       renderGroupList();
-      alert(`✅ 匯入完成！新增 ${added} 個社團（總共 ${savedGroups.length} 個）。`);
+      alert(`匯入完成！新增 ${added} 個社團（總共 ${savedGroups.length} 個）。`);
     } catch (err) {
-      alert(`❌ 匯入失敗：${err.message}`);
+      alert(`匯入失敗：${err.message}`);
     }
     e.target.value = '';
   });
@@ -929,7 +1011,7 @@
     btn.disabled = true;
     st.classList.remove('hidden', 'error-text');
     st.classList.add('success-text');
-    st.textContent = '⏳ 正在自動開啟您的 FB「已加入社團」頁面並捲動掃描，請稍候約 10～20 秒...';
+    st.textContent = '正在自動開啟您的 FB「已加入社團」頁面並捲動掃描，請稍候約 10～20 秒...';
 
     try {
       const res = await chrome.runtime.sendMessage({ action: 'START_SCAN_GROUPS' });
@@ -937,16 +1019,16 @@
         const data = await chrome.storage.local.get(['savedGroups']);
         savedGroups = data.savedGroups || [];
         renderGroupList();
-        st.textContent = `✅ 掃描完成！畫面共掃到 ${res.scannedCount} 個，本次新加入 ${res.addedCount} 個（清單共 ${res.total} 個，請在下方勾選要發的社團，勾選會自動儲存！）`;
+        st.textContent = `掃描完成！畫面共掃到 ${res.scannedCount} 個，本次新加入 ${res.addedCount} 個（清單共 ${res.total} 個，請在下方勾選要發的社團，勾選會自動儲存）。`;
       } else {
         st.classList.remove('success-text');
         st.classList.add('error-text');
-        st.textContent = `❌ 掃描失敗：${res?.error || '請確認已登入 Facebook'}`;
+        st.textContent = `掃描失敗：${res?.error || '請確認已登入 Facebook'}`;
       }
     } catch (err) {
       st.classList.remove('success-text');
       st.classList.add('error-text');
-      st.textContent = `❌ 掃描發生錯誤：${err.message}`;
+      st.textContent = `掃描發生錯誤：${err.message}`;
     } finally {
       btn.disabled = false;
     }
@@ -1088,7 +1170,7 @@
     btnStart.disabled = isActive;
     btnPause.disabled = !isActive;
     btnStop.disabled = !isActive;
-    btnPause.textContent = state.status === 'paused' ? '▶️ 繼續排程' : '⏸️ 暫停排程';
+    btnPause.textContent = state.status === 'paused' ? '繼續排程' : '暫停排程';
     btnManual.classList.toggle('hidden', state.status !== 'waiting_manual');
 
     summaryEl.textContent = `進度：第 ${Math.min((state.currentIndex || 0) + (isActive ? 1 : 0), state.total || 0)} / ${state.total || 0} 筆`;
@@ -1103,9 +1185,10 @@
         const diffSec = Math.max(0, Math.round((state.nextRunAt - Date.now()) / 1000));
         const min = Math.floor(diffSec / 60);
         const sec = diffSec % 60;
-        cdEl.textContent = diffSec === 0
-          ? '⏳ 即將觸發下一篇發文...'
-          : `⏱️ 距離下次發文還剩 ${min} 分 ${String(sec).padStart(2, '0')} 秒（可關閉側邊欄去忙別的事）`;
+        const msg = diffSec === 0
+          ? '即將觸發下一篇發文...'
+          : `距離下次發文 ${min} 分 ${String(sec).padStart(2, '0')} 秒（可關閉側邊欄去忙別的事）`;
+        cdEl.innerHTML = `${SVG_CLOCK}<span class="mono">${msg}</span>`;
       };
       tick();
       countdownInterval = setInterval(tick, 1000);
@@ -1157,7 +1240,7 @@
     await saveRotationSettingsFromUI();
 
     if (rotationSettings.preset === 'quick' && selectedGroups.length > 5) {
-      const ok = confirm(`⚠️ 您選擇了「輕量快速模式」，但勾選了 ${selectedGroups.length} 個社團。為保護帳號安全，建議改用「穩健全日模式」或減少至 5 個以內。確定仍要繼續嗎？`);
+      const ok = confirm(`您選擇了「輕量快速模式」，但勾選了 ${selectedGroups.length} 個社團。為保護帳號安全，建議改用「穩健全日模式」或減少至 5 個以內。確定仍要繼續嗎？`);
       if (!ok) return;
     }
 
@@ -1168,7 +1251,7 @@
       options: rotationSettings
     });
     if (!res?.ok) {
-      alert(`⚠️ 無法啟動輪播：${res?.error || '未知錯誤'}`);
+      alert(`無法啟動輪播：${res?.error || '未知錯誤'}`);
     } else {
       renderRotationState(res.state);
     }
@@ -1180,11 +1263,13 @@
 
   // --- Tab 3: 發佈紀錄與售後批量維護 ---
   function formatDaysLeft(post) {
-    if (post.postStatus === 'deleted') return '已刪除';
-    if (post.postStatus === 'pending') return '⏳ 審核中';
-    if (!post.expiresAtTs) return '🟢 曝光中';
+    if (post.postStatus === 'deleted') return { text: '已刪除', cls: 'neutral' };
+    if (post.postStatus === 'pending') return { text: '審核中', cls: 'pending' };
+    if (!post.expiresAtTs) return { text: '曝光中', cls: '' };
     const diffDays = Math.ceil((post.expiresAtTs - Date.now()) / (24 * 3600 * 1000));
-    return diffDays > 0 ? `🟢 ${diffDays}天後自動刪` : '🧹 即將自動刪';
+    return diffDays > 0
+      ? { text: `${diffDays} 天後自動刪`, cls: '' }
+      : { text: '即將自動刪', cls: 'pending' };
   }
 
   async function renderRecords() {
@@ -1221,22 +1306,22 @@
 
       card.innerHTML = `
         <div class="rec-header">
-          <div class="rec-title">🏡 ${prop.title}</div>
+          <div class="rec-title">${prop.title}</div>
           <span class="rec-status ${prop.status === 'sold' ? 'sold' : 'selling'}">
-            ${prop.status === 'sold' ? '🎉 已賀成交' : `🟢 已上架 ${ageDays} 天`}
+            ${prop.status === 'sold' ? '已賀成交' : `已上架 ${ageDays} 天`}
           </span>
         </div>
         <div class="rec-meta">
-          💰 目前開價：<strong>${priceLabel}</strong> ｜ 📍 ${prop.roadAddress || '未填位置'}<br/>
-          🕒 最後更新：${prop.updatedAt || ''}（未刪社團貼文 ${activeGroupPosts.length} 篇）
+          目前開價 <strong class="mono">${priceLabel}</strong> ｜ ${prop.roadAddress || '未填位置'}<br/>
+          最後更新 <span class="mono">${prop.updatedAt || ''}</span>（未刪社團貼文 <span class="mono">${activeGroupPosts.length}</span> 篇）
         </div>
         <div class="rec-posts-list"></div>
         <div class="rec-actions">
-          <button type="button" class="rec-btn rec-btn-pipeline">🏁 賀成交下架一條龍（留言➔刪社團文➔開商品後台）</button>
-          <button type="button" class="rec-btn rec-btn-price">✏️ 批量改價(編輯)</button>
-          <button type="button" class="rec-btn rec-btn-bump">📉 批量留言降價</button>
-          <button type="button" class="rec-btn rec-btn-sold">🎉 批量賀成交</button>
-          <button type="button" class="rec-btn rec-btn-del">🗑️ 批量刪除社團文</button>
+          <button type="button" class="rec-btn rec-btn-pipeline">${SVG_CHECK_CIRCLE}<span>賀成交下架一條龍（留言 → 刪社團文 → 開商品後台）</span></button>
+          <button type="button" class="rec-btn rec-btn-price">${SVG_PRICE}<span>批量改價</span></button>
+          <button type="button" class="rec-btn rec-btn-bump">${SVG_COMMENT}<span>批量留言降價</span></button>
+          <button type="button" class="rec-btn rec-btn-sold">${SVG_AWARD}<span>批量賀成交</span></button>
+          <button type="button" class="rec-btn rec-btn-del">${SVG_TRASH}<span>批量刪除社團文</span></button>
         </div>
         <div class="rec-footer-bar">
           <button type="button" class="rec-remove-link">移除此筆紀錄</button>
@@ -1247,11 +1332,13 @@
       (prop.posts || []).forEach((post) => {
         const row = document.createElement('div');
         row.className = 'rec-post-row' + (post.postStatus === 'deleted' ? ' is-deleted' : '');
-        const icon = post.platform === 'marketplace' ? '🏠' : '💬';
-        const statusTag = post.platform === 'marketplace' ? '商品後台 ↗' : formatDaysLeft(post);
+        const iconSvg = post.platform === 'marketplace' ? SVG_HOME : SVG_CHAT;
+        const badgeInfo = post.platform === 'marketplace'
+          ? { text: '商品後台', cls: 'neutral' }
+          : formatDaysLeft(post);
         row.innerHTML = `
-          <a href="${post.url}" target="_blank" title="${post.url}">${icon} ${post.groupName}</a>
-          <span class="rec-post-badge ${post.postStatus === 'pending' ? 'pending' : ''}">${statusTag}</span>
+          <a href="${post.url}" target="_blank" title="${post.url}">${iconSvg}<span>${post.groupName}</span></a>
+          <span class="rec-post-badge ${badgeInfo.cls}">${badgeInfo.text}</span>
         `;
         postsBox.appendChild(row);
       });
@@ -1315,7 +1402,7 @@
 
       card.querySelector('.rec-btn-del').addEventListener('click', () => {
         if (activeGroupPosts.length === 0) return alert('此物件已無未刪除的社團貼文！');
-        if (!confirm(`⚠️ 確定要自動前往 ${activeGroupPosts.length} 個社團並「刪除」此物件的所有貼文嗎？`)) return;
+        if (!confirm(`確定要自動前往 ${activeGroupPosts.length} 個社團並「刪除」此物件的所有貼文嗎？`)) return;
         chrome.runtime.sendMessage({
           action: 'START_MAINT_QUEUE',
           propId: prop.id,
@@ -1342,9 +1429,9 @@
   el('btnCheckExpiredNow').addEventListener('click', async () => {
     const res = await chrome.runtime.sendMessage({ action: 'RUN_LIFECYCLE_CHECK_NOW' });
     if (res?.triggered) {
-      alert(`🧹 已啟動自動清理／頂文作業（共 ${res.count} 篇）！`);
+      alert(`已啟動自動清理／頂文作業（共 ${res.count} 篇）。`);
     } else {
-      alert(`ℹ️ ${res?.reason || '目前沒有到期的舊貼文'}`);
+      alert(`${res?.reason || '目前沒有到期的舊貼文'}`);
     }
   });
 
@@ -1369,17 +1456,28 @@
     const msgEl = el('selectorsSyncMsg');
     const url = el('remoteSelectorsUrl').value.trim() || DEFAULT_REMOTE_SELECTORS_URL;
     msgEl.classList.remove('hidden', 'error-text', 'success-text');
-    msgEl.textContent = '⏳ 正在從雲端檢查並同步規則...';
+    msgEl.textContent = '正在從雲端檢查並同步規則...';
 
     const res = await chrome.runtime.sendMessage({ action: 'SYNC_REMOTE_SELECTORS', url });
     if (res?.ok) {
       msgEl.classList.add('success-text');
-      msgEl.textContent = `✅ 已更新至規則 v${res.meta.version}（同步時間：${res.meta.syncedAt}）`;
+      msgEl.textContent = `已更新至規則 v${res.meta.version}（同步時間：${res.meta.syncedAt}）`;
       el('selectorsMetaText').textContent = `目前規則版本：v${res.meta.version}（上次同步：${res.meta.syncedAt}）`;
     } else {
       msgEl.classList.add('error-text');
-      msgEl.textContent = `⚠️ 更新失敗：${res?.error || '無法連線'}`;
+      msgEl.textContent = `更新失敗：${res?.error || '無法連線'}`;
     }
+  });
+
+  el('btnResetSelectors')?.addEventListener('click', async () => {
+    if (!confirm('確定要清除雲端同步規則，還原為外掛本機內建規則嗎？')) return;
+    await chrome.storage.local.remove(['remoteSelectors', 'remoteSelectorsMeta', 'remoteSelectorsUrl']);
+    el('remoteSelectorsUrl').value = DEFAULT_REMOTE_SELECTORS_URL;
+    el('selectorsMetaText').textContent = '目前規則版本：v3.2.0（本機內建）';
+    const msgEl = el('selectorsSyncMsg');
+    msgEl.classList.remove('hidden', 'error-text');
+    msgEl.classList.add('success-text');
+    msgEl.textContent = '已還原為本機內建預設規則。';
   });
 
   el('btnSaveAdvanced').addEventListener('click', async () => {
@@ -1460,7 +1558,7 @@
       }
       await hydrateDraftThumbs(currentDraft.images || []);
       if (currentDraft.folderName) {
-        el('folderStatus').textContent = `✅ 已自動還原上次物件「${currentDraft.folderName}」（${(currentDraft.images || []).length} 張照片）`;
+        el('folderStatus').textContent = `已自動還原上次物件「${currentDraft.folderName}」（${(currentDraft.images || []).length} 張照片）`;
       }
     }
 

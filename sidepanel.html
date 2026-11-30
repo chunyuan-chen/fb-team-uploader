@@ -3,54 +3,90 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>團隊 FB 一鍵上架助手</title>
+  <title>住商明華河堤・FB 一鍵上架助手</title>
   <link rel="stylesheet" href="sidepanel.css" />
 </head>
 <body>
-  <header class="app-header">
-    <div class="brand">
-      <span class="logo-dot"></span>
-      <div>
-        <h1>FB 一鍵上架助手 v3.1</h1>
-        <p class="subtitle">安全不斷線輪播 ➔ 7天自動刪舊文 ➔ 賀成交一條龍</p>
+  <div class="sticky-top-shell">
+    <header class="app-header">
+      <div class="brand">
+        <div class="brand-emblem" aria-hidden="true">
+          <svg class="ico" viewBox="0 0 24 24">
+            <path d="M3 21h18" />
+            <path d="M5 21V7l7-4 7 4v14" />
+            <path d="M9 21v-6h6v6" />
+            <path d="M9 10h6" />
+          </svg>
+        </div>
+        <div>
+          <h1>住商明華河堤</h1>
+          <p class="subtitle">FB 一鍵上架助手 v3.2</p>
+        </div>
       </div>
-    </div>
-  </header>
+      <span class="header-status-pill">
+        <span class="status-dot"></span>
+        <span>本機圖庫就緒</span>
+      </span>
+    </header>
 
-  <nav class="tabs">
-    <button class="tab-btn active" data-tab="upload">📂 上架</button>
-    <button class="tab-btn" data-tab="groups">📢 輪播</button>
-    <button class="tab-btn" data-tab="records">📋 紀錄</button>
-    <button class="tab-btn" data-tab="profile">🪪 名片</button>
-  </nav>
+    <nav class="tabs" role="tablist">
+      <button class="tab-btn active" data-tab="upload" type="button">
+        <svg class="ico-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="17 8 12 3 7 8" /><line x1="12" y1="3" x2="12" y2="15" /></svg>
+        <span>上架</span>
+      </button>
+      <button class="tab-btn" data-tab="groups" type="button">
+        <svg class="ico-sm" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2" /><path d="M8 21h8" /><path d="M12 18v3" /><polygon points="10 8 15 11 10 14 10 8" /></svg>
+        <span>輪播</span>
+      </button>
+      <button class="tab-btn" data-tab="records" type="button">
+        <svg class="ico-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><polyline points="12 7 12 12 15 14" /></svg>
+        <span>紀錄</span>
+      </button>
+      <button class="tab-btn" data-tab="profile" type="button">
+        <svg class="ico-sm" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2" /><circle cx="9" cy="12" r="2" /><path d="M14 10h4" /><path d="M14 14h4" /></svg>
+        <span>名片</span>
+      </button>
+    </nav>
+  </div>
 
   <main>
     <!-- Tab 1: 物件上架與物件庫 -->
     <section id="tab-upload" class="tab-panel active">
       <div class="card">
         <label class="folder-picker-btn" for="folderInput">
-          📁 選擇本機物件資料夾
+          <span class="folder-picker-icon" aria-hidden="true">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" /></svg>
+          </span>
+          <span>選擇本機物件資料夾</span>
           <input type="file" id="folderInput" webkitdirectory directory multiple hidden />
         </label>
-        <div id="folderStatus" class="hint-text">支援 Case Study (.xls/.xlsx)、.txt 文案與物件照片（會自動記憶上次編輯內容）</div>
+        <div id="folderStatus" class="hint-text">支援 Case Study (.xls/.xlsx)、.txt 文案與物件照片（自動記憶草稿）</div>
       </div>
 
       <div id="previewArea" class="card hidden">
         <div class="section-title">
-          <span>🖼️ 照片管理（點 ✕ 刪除、點 ⭐ 設首圖、可拖曳排序）</span>
-          <span id="imgCountBadge" class="badge">0 張</span>
+          <span class="title-with-ico">
+            <svg class="ico-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" /><circle cx="8.5" cy="8.5" r="1.5" /><polyline points="21 15 16 10 5 21" /></svg>
+            <span>照片管理（星標設首圖、可拖曳排序）</span>
+          </span>
+          <span id="imgCountBadge" class="badge mono">0 張</span>
         </div>
 
         <div id="photoLimitNotice" class="photo-notice hidden">
-          ⚠️ <strong>提醒：</strong>Marketplace 出售商品<strong>最多只能放 10 張照片</strong>！請先刪除不重要的照片或將精華照設為前 10 張（上架商品時將自動取前 10 張；社團發文不受此限）。
+          <svg class="ico-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" /></svg>
+          <span><strong>提醒：</strong>Marketplace 出售商品最多放 10 張照片，將自動取前 10 張（社團發文不受此限）。</span>
         </div>
 
         <div class="photo-toolbar">
           <label class="mini-btn mini-btn-add" for="addPhotoInput">
-            ➕ 新增照片
+            <svg class="ico-xs" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
+            <span>新增照片</span>
             <input type="file" id="addPhotoInput" accept="image/*" multiple hidden />
           </label>
-          <button type="button" id="btnClearPhotos" class="mini-btn mini-btn-clear">🗑️ 清空照片</button>
+          <button type="button" id="btnClearPhotos" class="mini-btn mini-btn-clear">
+            <svg class="ico-xs" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6" /><path d="M19 6l-1 14H6L5 6" /><path d="M10 11v6" /><path d="M14 11v6" /></svg>
+            <span>清空照片</span>
+          </button>
         </div>
 
         <div id="thumbGrid" class="thumb-grid"></div>
@@ -62,23 +98,29 @@
           </div>
           <div class="field">
             <label>價格（元，純數字）</label>
-            <input type="text" id="fieldPrice" placeholder="例如：17980000" />
+            <input type="text" id="fieldPrice" class="mono" placeholder="例如：17980000" />
           </div>
         </div>
 
         <div class="field-row">
           <div class="field">
-            <label>地點（Marketplace 僅帶入第一級行政區：縣／市）</label>
+            <label>地點（Marketplace 縣／市）</label>
             <input type="text" id="fieldLocation" placeholder="例如：桃園市、高雄市" />
           </div>
           <div class="field">
             <label>總建坪</label>
-            <input type="text" id="fieldArea" placeholder="例如：36.47" />
+            <input type="text" id="fieldArea" class="mono" placeholder="例如：36.47" />
           </div>
         </div>
 
         <div class="field">
-          <label>完整貼文內容（已自動遮罩門牌至路名＋附掛個人名片）</label>
+          <div class="field-label-row">
+            <label for="fieldFullText">完整貼文內容（已自動遮罩門牌＋個人名片）</label>
+            <button type="button" id="btnCopyFullText" class="inline-copy-btn">
+              <svg class="ico-xs" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>
+              <span>複製</span>
+            </button>
+          </div>
           <textarea id="fieldFullText" rows="8" placeholder="貼文內容..."></textarea>
         </div>
 
@@ -88,73 +130,118 @@
         </label>
 
         <div class="btn-row" style="margin-top: 10px;">
-          <button type="button" id="btnSaveToLibrary" class="btn btn-outline">💾 存進物件庫（供多物件輪播）</button>
+          <button type="button" id="btnSaveToLibrary" class="btn btn-outline">
+            <svg class="ico-sm" viewBox="0 0 24 24"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" /></svg>
+            <span>存進物件庫（供多物件輪播）</span>
+          </button>
         </div>
       </div>
 
-      <div class="card mode-card">
-        <div class="section-title">🏷️ Marketplace 上架模式</div>
-        <div class="mode-switch">
-          <label class="mode-opt">
-            <input type="radio" name="mpMode" value="sale" checked />
-            <span>🏠 出售（待售商品頁，無「/月」）</span>
-          </label>
-          <label class="mode-opt">
-            <input type="radio" name="mpMode" value="rental" />
-            <span>🔑 出租（房地產出租頁）</span>
-          </label>
-        </div>
-      </div>
-
-      <div class="action-group">
-        <button id="btnFillMarketplace" class="btn btn-primary" disabled>
-          🏠 一鍵前往 Marketplace 並填入資料
-        </button>
-        <button id="btnFillCurrentGroup" class="btn btn-secondary" disabled>
-          💬 一鍵填入目前開啟的 FB 社團
-        </button>
-      </div>
-      <div id="uploadLog" class="status-box hidden"></div>
-
-      <div class="card" style="margin-top: 12px;">
+      <div class="card">
         <div class="section-title">
-          <span>📚 已存物件庫（重開外掛會自動保留）</span>
-          <span id="libraryCountBadge" class="badge">0 間</span>
+          <span class="title-with-ico">
+            <svg class="ico-sm" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" /><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" /></svg>
+            <span>已存物件庫（本機自動保留）</span>
+          </span>
+          <span id="libraryCountBadge" class="badge mono">0 間</span>
         </div>
         <div id="propertyLibraryList" class="library-list"></div>
       </div>
+
+      <div id="uploadLog" class="status-box hidden" style="margin-bottom: 12px;"></div>
+
+      <div class="sticky-upload-bar">
+        <div class="upload-bar-top">
+          <span class="upload-bar-label">Marketplace 刊登類別</span>
+          <div class="seg-switch">
+            <label class="seg-opt">
+              <input type="radio" name="mpMode" value="sale" checked />
+              <span>出售（待售）</span>
+            </label>
+            <label class="seg-opt">
+              <input type="radio" name="mpMode" value="rental" />
+              <span>出租（租屋）</span>
+            </label>
+          </div>
+        </div>
+        <div class="sticky-btn-grid">
+          <button id="btnFillMarketplace" class="btn btn-exec" type="button" disabled>
+            <svg class="ico-sm" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /><polyline points="15 3 21 3 21 9" /><line x1="10" y1="14" x2="21" y2="3" /></svg>
+            <span>一鍵填入 Marketplace</span>
+          </button>
+          <button id="btnFillCurrentGroup" class="btn btn-primary" type="button" disabled>
+            <svg class="ico-sm" viewBox="0 0 24 24"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" /></svg>
+            <span>填入目前社團</span>
+          </button>
+        </div>
+      </div>
     </section>
 
-    <!-- Tab 2: 社團安全輪播與自動掃描 -->
+    <!-- Tab 2: 社團安全輪播控制台 -->
     <section id="tab-groups" class="tab-panel">
-      <div class="card">
+      <div class="card dashboard-card">
         <div class="section-title">
-          <span>🏠 ① 選擇要輪播的物件（可複選交錯發文）</span>
-          <span id="rotPropSelectedCount" class="badge">0 間</span>
+          <span class="title-with-ico">
+            <svg class="ico-sm" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12" /></svg>
+            <span>輪播儀表板</span>
+          </span>
+          <span id="dailyStatsBadge" class="badge mono">今日已發 0 / 12</span>
         </div>
-        <div id="rotPropertyList" class="group-list" style="max-height: 130px;"></div>
+        <div id="rotationSummaryText" class="hint-text" style="margin-top:0;">尚未啟動輪播排程。</div>
+        <div id="rotationCountdownText" class="countdown-pill hidden"></div>
+
+        <div class="action-group" style="margin-top: 10px;">
+          <button id="btnStartQueue" class="btn btn-exec" type="button">
+            <svg class="ico-sm" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3" /></svg>
+            <span>開始不斷線安全輪播</span>
+          </button>
+          <button id="btnManualNext" class="btn btn-primary hidden" type="button">
+            <svg class="ico-sm" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12" /></svg>
+            <span>我已按發佈，繼續下一個</span>
+          </button>
+          <div class="btn-row">
+            <button id="btnPauseQueue" class="btn btn-outline" type="button" disabled>暫停 / 繼續</button>
+            <button id="btnStopQueue" class="btn btn-danger-outline" type="button" disabled>中止排程</button>
+          </div>
+        </div>
+        <div id="queueLog" class="status-box hidden"></div>
       </div>
 
       <div class="card">
         <div class="section-title">
-          <span>📋 ② 目標 FB 社團清單（自動儲存勾選狀態）</span>
-          <span id="groupSelectedCount" class="badge">0 / 0 個</span>
+          <span class="title-with-ico">
+            <svg class="ico-sm" viewBox="0 0 24 24"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>
+            <span>1. 選擇輪播物件（可複選交錯）</span>
+          </span>
+          <span id="rotPropSelectedCount" class="badge mono">0 間</span>
+        </div>
+        <div id="rotPropertyList" class="group-list" style="max-height: 155px;"></div>
+      </div>
+
+      <div class="card">
+        <div class="section-title">
+          <span class="title-with-ico">
+            <svg class="ico-sm" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M23 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" /></svg>
+            <span>2. 目標 FB 社團清單</span>
+          </span>
+          <span id="groupSelectedCount" class="badge mono">0 / 0 個</span>
         </div>
 
         <button type="button" id="btnScanJoinedGroups" class="btn btn-primary" style="margin-bottom: 8px;">
-          🔍 一鍵掃描我已加入的 FB 社團（匯入後自己勾選）
+          <svg class="ico-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" /></svg>
+          <span>一鍵掃描我已加入的 FB 社團</span>
         </button>
         <div id="scanGroupStatus" class="hint-text hidden" style="margin-bottom: 8px;"></div>
 
         <div class="search-toolbar">
-          <input type="text" id="groupSearchInput" placeholder="🔎 搜尋社團名稱或標籤..." />
+          <input type="text" id="groupSearchInput" placeholder="搜尋社團名稱或標籤..." />
         </div>
         <div class="mini-toolbar">
-          <button type="button" id="btnSelectVisibleGroups" class="mini-pill">全選目前顯示</button>
+          <button type="button" id="btnSelectVisibleGroups" class="mini-pill">全選顯示</button>
           <button type="button" id="btnClearVisibleGroups" class="mini-pill">全部取消</button>
-          <button type="button" id="btnExportGroups" class="mini-pill">📤 匯出</button>
+          <button type="button" id="btnExportGroups" class="mini-pill">匯出</button>
           <label class="mini-pill" for="importGroupsInput">
-            📥 匯入
+            <span>匯入</span>
             <input type="file" id="importGroupsInput" accept="application/json" hidden />
           </label>
         </div>
@@ -162,7 +249,7 @@
         <div id="groupList" class="group-list"></div>
 
         <details class="manual-add-box">
-          <summary>➕ 手動新增單一社團／抓取目前分頁</summary>
+          <summary>+ 手動新增單一社團／抓取目前分頁</summary>
           <div class="field" style="margin-top: 8px;">
             <input type="text" id="newGroupName" placeholder="社團名稱（例如：高雄買房賣房交流）" />
           </div>
@@ -170,83 +257,85 @@
             <input type="url" id="newGroupUrl" placeholder="社團網址（https://www.facebook.com/groups/...）" />
           </div>
           <div class="btn-row">
-            <button id="btnAddGroup" class="btn btn-small btn-primary">加入清單</button>
-            <button id="btnGrabCurrentUrl" class="btn btn-small btn-outline">抓取目前分頁網址</button>
+            <button id="btnAddGroup" class="btn btn-small btn-primary" type="button">加入清單</button>
+            <button id="btnGrabCurrentUrl" class="btn btn-small btn-outline" type="button">抓取目前分頁網址</button>
           </div>
         </details>
       </div>
 
       <div class="card">
-        <div class="section-title">🛡️ ③ 臉書防封號風控與自動化規則</div>
+        <div class="section-title">
+          <span class="title-with-ico">
+            <svg class="ico-sm" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /></svg>
+            <span>3. 安全風控與自動化規則</span>
+          </span>
+        </div>
 
         <div class="preset-group">
-          <label class="mode-opt">
+          <label class="preset-opt">
             <input type="radio" name="safetyPreset" value="steady" checked />
-            <span>🛡️ <strong>穩健全日模式</strong>（間隔 25～45 分鐘，推薦不易鎖）</span>
+            <span><strong>穩健全日模式</strong>（推薦・每篇間隔 25～45 分鐘）</span>
           </label>
-          <label class="mode-opt">
+          <label class="preset-opt">
             <input type="radio" name="safetyPreset" value="quick" />
-            <span>⚡ <strong>輕量快速模式</strong>（間隔 3～6 分鐘，建議 ≤ 5 個社團）</span>
+            <span><strong>輕量快速模式</strong>（間隔 3～6 分鐘・建議 5 社團內）</span>
           </label>
-          <label class="mode-opt">
+          <label class="preset-opt">
             <input type="radio" name="safetyPreset" value="custom" />
-            <span>⚙️ <strong>自訂分鐘數</strong>（最低 2 分鐘）</span>
+            <span><strong>自訂安全間隔</strong>（最低 2 分鐘）</span>
           </label>
         </div>
 
         <div id="customDelayRow" class="field-row hidden" style="margin-top: 8px;">
           <div class="field">
             <label>最小間隔（分鐘）</label>
-            <input type="number" id="minDelayMin" value="25" min="2" max="240" />
+            <input type="number" id="minDelayMin" class="mono" value="25" min="2" max="240" />
           </div>
           <div class="field">
             <label>最大間隔（分鐘）</label>
-            <input type="number" id="maxDelayMin" value="45" min="2" max="360" />
+            <input type="number" id="maxDelayMin" class="mono" value="45" min="2" max="360" />
           </div>
         </div>
 
-        <div class="field-row" style="margin-top: 8px;">
-          <div class="field">
-            <label>全帳號單日上限（篇）</label>
+        <div class="risk-grid-3">
+          <div class="risk-cell">
+            <label>單日上限(篇)</label>
             <input type="number" id="dailyLimit" value="12" min="1" max="25" />
           </div>
-          <div class="field">
-            <label>同一個社團每日上限</label>
+          <div class="risk-cell">
+            <label>同社團(篇/日)</label>
             <input type="number" id="perGroupDailyLimit" value="1" min="1" max="2" />
           </div>
-          <div class="field">
-            <label>同社團冷卻（小時）</label>
+          <div class="risk-cell">
+            <label>冷卻(小時)</label>
             <input type="number" id="perGroupCooldownHours" value="24" min="12" max="48" />
           </div>
-        </div>
-
-        <div class="field-row">
-          <div class="field">
-            <label>每日運作起點（時）</label>
+          <div class="risk-cell">
+            <label>起點(時)</label>
             <input type="number" id="activeStartHour" value="9" min="0" max="23" />
           </div>
-          <div class="field">
-            <label>每日停止時間（時）</label>
+          <div class="risk-cell">
+            <label>截止(時)</label>
             <input type="number" id="activeEndHour" value="21" min="0" max="23" />
           </div>
-          <div class="field">
-            <label>自動刪舊文（天）</label>
+          <div class="risk-cell">
+            <label>自動刪(天)</label>
             <input type="number" id="autoDeleteDays" value="7" min="1" max="30" />
           </div>
         </div>
 
         <label class="checkbox-row">
           <input type="checkbox" id="chkAutoDeleteEnabled" checked />
-          <span><strong>7 天後自動刪除舊社團貼文</strong>（過期自動清理防客訴）</span>
+          <span><strong>7 天後自動刪除舊社團貼文</strong>（過期清理防客訴）</span>
         </label>
         <label class="checkbox-row">
           <input type="checkbox" id="chkAutoRepostOnExpire" />
           <span>舊文到期刪除後，標記建議重新上架</span>
         </label>
-        <div class="field-row" style="align-items: center; margin-top: 6px;">
-          <div class="field" style="margin-bottom: 0;">
+        <div class="field-row" style="align-items: center; margin-top: 8px;">
+          <div class="field" style="margin-bottom: 2px;">
             <label>定期自動留言頂文天數（0 = 關閉，建議 3 天）</label>
-            <input type="number" id="autoBumpDays" value="0" min="0" max="30" />
+            <input type="number" id="autoBumpDays" class="mono" value="0" min="0" max="30" />
           </div>
         </div>
         <label class="checkbox-row">
@@ -255,7 +344,7 @@
         </label>
         <label class="checkbox-row">
           <input type="checkbox" id="chkRotateCover" checked />
-          <span>前 3 張照片輪流當首圖（避開圖片重複偵測）</span>
+          <span>前 3 張照片輪流當首圖（避開重複圖片偵測）</span>
         </label>
         <label class="checkbox-row">
           <input type="checkbox" id="chkAntiDupImage" checked />
@@ -263,27 +352,8 @@
         </label>
         <label class="checkbox-row">
           <input type="checkbox" id="chkAutoSubmit" checked />
-          <span>全自動模式（填完自動按「發佈」；不勾則等您按完再倒數）</span>
+          <span>全自動模式（填完自動發佈；不勾則手動確認後倒數）</span>
         </label>
-      </div>
-
-      <div class="card dashboard-card">
-        <div class="section-title">
-          <span>📊 ④ 輪播儀表板</span>
-          <span id="dailyStatsBadge" class="badge">今日已發 0 / 12</span>
-        </div>
-        <div id="rotationSummaryText" class="hint-text" style="margin-top:0;">尚未啟動輪播排程。</div>
-        <div id="rotationCountdownText" class="countdown-pill hidden"></div>
-
-        <div class="action-group" style="margin-top: 10px;">
-          <button id="btnStartQueue" class="btn btn-primary">🚀 開始不斷線安全輪播</button>
-          <button id="btnManualNext" class="btn btn-secondary hidden">⏭️ 我已按發佈，繼續下一個</button>
-          <div class="btn-row">
-            <button id="btnPauseQueue" class="btn btn-outline" disabled>⏸️ 暫停 / 繼續</button>
-            <button id="btnStopQueue" class="btn btn-danger" disabled>🛑 中止排程</button>
-          </div>
-        </div>
-        <div id="queueLog" class="status-box hidden"></div>
       </div>
     </section>
 
@@ -291,26 +361,35 @@
     <section id="tab-records" class="tab-panel">
       <div class="card">
         <div class="section-title">
-          <span>📋 物件發佈追蹤與批量維護</span>
-          <a href="https://www.facebook.com/marketplace/you/selling" target="_blank" class="link-badge">開啟商品後台 ↗</a>
+          <span class="title-with-ico">
+            <svg class="ico-sm" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="16" y1="13" x2="8" y2="13" /><line x1="16" y1="17" x2="8" y2="17" /></svg>
+            <span>物件發佈追蹤與維護</span>
+          </span>
+          <a href="https://www.facebook.com/marketplace/you/selling" target="_blank" class="link-badge">
+            <span>開啟商品後台</span>
+            <svg class="ico-xs" viewBox="0 0 24 24"><line x1="7" y1="17" x2="17" y2="7" /><polyline points="7 7 17 7 17 17" /></svg>
+          </a>
         </div>
-        <p class="hint-text">自動追蹤每次發佈並區分「曝光中／審核中」，支援 7 天自動刪舊文倒數、批量改價、降價頂文與賀成交一條龍。</p>
-        <div class="search-toolbar" style="margin-top: 8px;">
-          <input type="text" id="recordSearchInput" placeholder="🔎 搜尋物件案名或路段..." />
+        <p class="hint-text" style="margin-top:0; margin-bottom:8px;">自動區分「曝光中／審核中」，支援 7 天刪舊文倒數、批量改價、降價頂文與賀成交一條龍。</p>
+        <div class="search-toolbar">
+          <input type="text" id="recordSearchInput" placeholder="搜尋物件案名或路段..." />
         </div>
-        <div class="mini-toolbar">
+        <div class="mini-toolbar" style="margin-bottom:0;">
           <select id="recordStatusFilter" class="mini-select">
             <option value="all">全部狀態</option>
-            <option value="selling">🟢 銷售中</option>
-            <option value="sold">🎉 已賀成交</option>
+            <option value="selling">銷售中</option>
+            <option value="sold">已賀成交</option>
           </select>
-          <button type="button" id="btnCheckExpiredNow" class="mini-pill">🧹 立即檢查到期舊文</button>
+          <button type="button" id="btnCheckExpiredNow" class="mini-pill">
+            <svg class="ico-xs" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><polyline points="12 7 12 12 15 14" /></svg>
+            <span>立即檢查到期舊文</span>
+          </button>
         </div>
       </div>
 
       <div id="maintControlBar" class="card hidden">
-        <div id="maintStatusText" class="hint-text" style="margin-top:0; font-weight:700; color:#0a5c44;"></div>
-        <button id="btnStopMaint" class="btn btn-small btn-danger" style="margin-top:6px;">🛑 中止批量作業</button>
+        <div id="maintStatusText" class="hint-text" style="margin-top:0; font-weight:700; color:var(--emerald-deep);"></div>
+        <button id="btnStopMaint" class="btn btn-small btn-danger-outline" type="button" style="margin-top:8px;">中止批量作業</button>
       </div>
 
       <div id="recordsContainer"></div>
@@ -319,65 +398,93 @@
     <!-- Tab 4: 我的名片與規則同步 -->
     <section id="tab-profile" class="tab-panel">
       <div class="card">
-        <div class="section-title">🪪 夥伴個人聯絡資訊（存於本機）</div>
-        <p class="hint-text">填一次就會自動儲存，選取任何物件資料夾都會自動套用（名片聯絡資訊會放在貼文最底部）。</p>
-        <div class="field">
-          <label>自訂補充簽名檔／理念標語（選填，顯示在聯絡資訊上方）</label>
-          <textarea id="profFooter" rows="3" placeholder="例如：以人為本・築夢踏實，歡迎委託買賣估價！"></textarea>
+        <div class="section-title">
+          <span class="title-with-ico">
+            <svg class="ico-sm" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2" /><circle cx="9" cy="12" r="2" /><path d="M14 10h4" /><path d="M14 14h4" /></svg>
+            <span>夥伴個人聯絡資訊（存於本機）</span>
+          </span>
         </div>
+        <p class="hint-text" style="margin-top:0; margin-bottom:9px;">填一次就會自動儲存，選取任何物件資料夾皆自動附加於貼文底部。</p>
         <div class="field">
           <label>姓名 / 稱呼</label>
           <input type="text" id="profName" placeholder="例如：陳俊元 店長" />
         </div>
-        <div class="field">
-          <label>聯絡電話</label>
-          <input type="text" id="profPhone" placeholder="例如：0913-350-900" />
-        </div>
-        <div class="field">
-          <label>LINE ID</label>
-          <input type="text" id="profLine" placeholder="例如：@yourlineid" />
+        <div class="field-row">
+          <div class="field">
+            <label>聯絡電話</label>
+            <input type="text" id="profPhone" class="mono" placeholder="0913-350-900" />
+          </div>
+          <div class="field">
+            <label>LINE ID</label>
+            <input type="text" id="profLine" placeholder="@yourlineid" />
+          </div>
         </div>
         <div class="field">
           <label>公司 / 經紀業與證號</label>
-          <input type="text" id="profCompany" placeholder="例如：住商高雄明華河堤店｜遠展不動產有限公司" />
+          <input type="text" id="profCompany" placeholder="住商高雄明華河堤店｜遠展不動產有限公司" />
         </div>
-        <button id="btnSaveProfile" class="btn btn-primary">💾 儲存我的名片</button>
-        <div id="profileSavedMsg" class="hint-text success-text hidden">✅ 名片已儲存！</div>
+        <div class="field">
+          <label>自訂補充簽名檔／理念標語（選填）</label>
+          <textarea id="profFooter" rows="3" placeholder="例如：以人為本・築夢踏實，歡迎委託買賣估價！"></textarea>
+        </div>
+        <button id="btnSaveProfile" class="btn btn-primary" type="button">
+          <svg class="ico-sm" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" /><polyline points="17 21 17 13 7 13 7 21" /><polyline points="7 3 7 8 15 8" /></svg>
+          <span>儲存我的名片</span>
+        </button>
+        <div id="profileSavedMsg" class="hint-text success-text hidden">名片已儲存。</div>
       </div>
 
       <div class="card">
-        <div class="section-title">🔄 臉書改版規則遠端更新（免重裝外掛）</div>
-        <p class="hint-text">如果臉書按鈕名稱改版導致填表失敗，店長更新雲端規則檔後，全店夥伴點這裡一鍵同步即可修復。</p>
-        <div id="selectorsMetaText" class="hint-text" style="color:#064e3b; font-weight:600; margin-bottom:6px;">目前規則版本：v3.0.0（本機內建）</div>
+        <div class="section-title">
+          <span class="title-with-ico">
+            <svg class="ico-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10" /><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" /></svg>
+            <span>臉書改版規則遠端更新</span>
+          </span>
+        </div>
+        <p class="hint-text" style="margin-top:0; margin-bottom:8px;">若臉書改版導致填表失敗，點下方同步雲端規則即可修復，免重裝外掛。</p>
+        <div id="selectorsMetaText" class="version-pill-row mono">目前規則版本：v3.2.0（本機內建）</div>
         <div class="field">
           <label>雲端規則檔網址 (selectors.json)</label>
           <input type="url" id="remoteSelectorsUrl" placeholder="https://raw.githubusercontent.com/..." />
         </div>
-        <button type="button" id="btnSyncSelectors" class="btn btn-outline">🔄 檢查並更新臉書規則</button>
+        <div class="action-group">
+          <button type="button" id="btnSyncSelectors" class="btn btn-outline">
+            <svg class="ico-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" /></svg>
+            <span>檢查並更新臉書規則</span>
+          </button>
+          <button type="button" id="btnResetSelectors" class="btn btn-small btn-outline" style="color:var(--ink-muted);">還原預設規則</button>
+        </div>
         <div id="selectorsSyncMsg" class="hint-text hidden"></div>
       </div>
 
       <div class="card">
-        <div class="section-title">⚙️ 進階防重複選配（選填）</div>
+        <div class="section-title">
+          <span class="title-with-ico">
+            <svg class="ico-sm" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14" /><line x1="4" y1="10" x2="4" y2="3" /><line x1="12" y1="21" x2="12" y2="12" /><line x1="12" y1="8" x2="12" y2="3" /><line x1="20" y1="21" x2="20" y2="16" /><line x1="20" y1="12" x2="20" y2="3" /></svg>
+            <span>進階防重複選配（選填）</span>
+          </span>
+        </div>
         <div class="field">
           <label>自訂輪播開場白（每行一句，留空則用內建 15 句）</label>
-          <textarea id="customOpenersInput" rows="3" placeholder="例如：&#10;✨ 屋主降價誠售好案&#10;🏡 南崁精選美宅推薦"></textarea>
+          <textarea id="customOpenersInput" rows="3" placeholder="例如：&#10;屋主誠售・歡迎預約賞屋"></textarea>
         </div>
         <div class="field">
           <label>自訂輪播結尾語（每行一句，留空則用內建 12 句）</label>
-          <textarea id="customClosersInput" rows="3" placeholder="例如：&#10;📩 歡迎私訊預約看屋！"></textarea>
+          <textarea id="customClosersInput" rows="3" placeholder="例如：&#10;歡迎私訊或加 LINE 預約看屋！"></textarea>
         </div>
-        <label class="checkbox-row" style="margin-bottom:6px;">
+        <label class="checkbox-row" style="margin-bottom:8px;">
           <input type="checkbox" id="chkUseAiSpin" />
-          <span>啟用 Gemini AI 智慧微調文案（需填寫下方 API Key，失敗會自動用內建句庫）</span>
+          <span>啟用 Gemini AI 智慧微調文案（失敗將自動用內建句庫）</span>
         </label>
         <div class="field">
           <label>Gemini API Key（選填，僅存於本機）</label>
           <input type="password" id="geminiApiKey" placeholder="AIza..." />
         </div>
-        <button type="button" id="btnSaveAdvanced" class="btn btn-outline">💾 儲存進階設定</button>
-        <div id="advancedSavedMsg" class="hint-text success-text hidden">✅ 進階設定已儲存！</div>
+        <button type="button" id="btnSaveAdvanced" class="btn btn-outline">儲存進階設定</button>
+        <div id="advancedSavedMsg" class="hint-text success-text hidden">進階設定已儲存。</div>
       </div>
+
+      <p class="footer-brand-note mono">住商明華河堤店 × 遠展不動產・v3.2.0 Local IndexedDB</p>
     </section>
   </main>
 
