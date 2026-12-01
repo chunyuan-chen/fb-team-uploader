@@ -366,7 +366,7 @@
       warnings.push(`同一社團頻率偏高（每日 ${opts.perGroupDailyLimit} 篇 / 冷卻 ${opts.perGroupCooldownHours} 小時）：請先確認社團版規允許，避免被版主踢出。`);
     }
     if (opts.activeStartHour < 7 || opts.activeEndHour >= 23) {
-      warnings.push(`運作時段（${String(opts.activeStartHour).padStart(2, '0')}:00 ～ ${String(opts.activeEndHour).padStart(2, '0')}:${String(opts.activeEndMinute).padStart(2, '0')}）包含深夜或凌晨，較容易觸發臉書機器人異常偵測。`);
+      warnings.push('提醒：23:00 ～ 07:00（深夜／凌晨）發文較容易觸發臉書機器人異常偵測。');
     }
     if (opts.distributionMode === 'full_matrix' && opts.autoDeleteEnabled && opts.autoDeleteDays < 14) {
       warnings.push(`已選「全展開多輪交叉」且「${opts.autoDeleteDays} 天自動刪文」：多輪跨日數較長，建議將自動刪文天數調至 14～30 天或暫時取消自動刪舊文。`);
