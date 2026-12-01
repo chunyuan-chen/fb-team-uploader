@@ -20,7 +20,7 @@
         </div>
         <div>
           <h1>住商明華河堤</h1>
-          <p class="subtitle">FB 一鍵上架助手 v3.2</p>
+          <p class="subtitle">FB 一鍵上架助手 v3.3</p>
         </div>
       </div>
       <span class="header-status-pill">
@@ -188,6 +188,7 @@
           <span id="dailyStatsBadge" class="badge mono">今日已發 0 / 12</span>
         </div>
         <div id="rotationSummaryText" class="hint-text" style="margin-top:0;">尚未啟動輪播排程。</div>
+        <div id="rotationPlanEstimate" class="estimate-pill hidden"></div>
         <div id="rotationCountdownText" class="countdown-pill hidden"></div>
 
         <div class="action-group" style="margin-top: 10px;">
@@ -271,6 +272,19 @@
           </span>
         </div>
 
+        <div class="sub-section-label">輪播分配模式</div>
+        <div class="preset-group" style="margin-bottom: 10px;">
+          <label class="preset-opt">
+            <input type="radio" name="distributionMode" value="single_round" checked />
+            <span><strong>單輪交錯（預設）</strong>（每個社團發 1 篇，多物件輪流分攤）</span>
+          </label>
+          <label class="preset-opt">
+            <input type="radio" name="distributionMode" value="full_matrix" />
+            <span><strong>全展開多輪交叉</strong>（每間物件交叉發遍全部社團，自動跨日發完）</span>
+          </label>
+        </div>
+
+        <div class="sub-section-label">發文間隔節奏</div>
         <div class="preset-group">
           <label class="preset-opt">
             <input type="radio" name="safetyPreset" value="steady" checked />
@@ -300,15 +314,15 @@
         <div class="risk-grid-3">
           <div class="risk-cell">
             <label>單日上限(篇)</label>
-            <input type="number" id="dailyLimit" value="12" min="1" max="25" />
+            <input type="number" id="dailyLimit" value="12" min="1" max="50" />
           </div>
           <div class="risk-cell">
             <label>同社團(篇/日)</label>
-            <input type="number" id="perGroupDailyLimit" value="1" min="1" max="2" />
+            <input type="number" id="perGroupDailyLimit" value="1" min="1" max="5" />
           </div>
           <div class="risk-cell">
             <label>冷卻(小時)</label>
-            <input type="number" id="perGroupCooldownHours" value="24" min="12" max="48" />
+            <input type="number" id="perGroupCooldownHours" value="24" min="6" max="48" />
           </div>
           <div class="risk-cell">
             <label>起點(時)</label>
@@ -320,9 +334,11 @@
           </div>
           <div class="risk-cell">
             <label>自動刪(天)</label>
-            <input type="number" id="autoDeleteDays" value="7" min="1" max="30" />
+            <input type="number" id="autoDeleteDays" value="7" min="1" max="60" />
           </div>
         </div>
+
+        <div id="riskWarningBanner" class="risk-warning-box hidden"></div>
 
         <label class="checkbox-row">
           <input type="checkbox" id="chkAutoDeleteEnabled" checked />
@@ -442,7 +458,7 @@
           </span>
         </div>
         <p class="hint-text" style="margin-top:0; margin-bottom:8px;">若臉書改版導致填表失敗，點下方同步雲端規則即可修復，免重裝外掛。</p>
-        <div id="selectorsMetaText" class="version-pill-row mono">目前規則版本：v3.2.0（本機內建）</div>
+        <div id="selectorsMetaText" class="version-pill-row mono">目前規則版本：v3.3.0（本機內建）</div>
         <div class="field">
           <label>雲端規則檔網址 (selectors.json)</label>
           <input type="url" id="remoteSelectorsUrl" placeholder="https://raw.githubusercontent.com/..." />
@@ -484,7 +500,7 @@
         <div id="advancedSavedMsg" class="hint-text success-text hidden">進階設定已儲存。</div>
       </div>
 
-      <p class="footer-brand-note mono">住商明華河堤店 × 遠展不動產・v3.2.0 Local IndexedDB</p>
+      <p class="footer-brand-note mono">住商明華河堤店 × 遠展不動產・v3.3.0 Local IndexedDB</p>
     </section>
   </main>
 

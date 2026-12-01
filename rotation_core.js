@@ -26,6 +26,7 @@
   };
 
   const DEFAULT_ROTATION_OPTIONS = {
+    distributionMode: 'single_round', // single_round | full_matrix
     preset: 'steady',
     minDelayMin: 25,
     maxDelayMin: 45,
@@ -96,6 +97,7 @@
 
   function sanitizeOptions(raw = {}) {
     const merged = { ...DEFAULT_ROTATION_OPTIONS, ...(raw || {}) };
+    const distributionMode = merged.distributionMode === 'full_matrix' ? 'full_matrix' : 'single_round';
     const preset = SAFETY_PRESETS[merged.preset] ? merged.preset : 'steady';
 
     let minDelayMin = Number(merged.minDelayMin);
@@ -112,17 +114,20 @@
       maxDelayMin = Math.max(minDelayMin, Math.min(360, Number.isFinite(maxDelayMin) ? maxDelayMin : 30));
     }
 
-    const dailyLimit = Math.max(1, Math.min(25, Number(merged.dailyLimit) || 12));
-    const perGroupDailyLimit = Math.max(1, Math.min(2, Number(merged.perGroupDailyLimit) || 1));
-    const perGroupCooldownHours = Math.max(12, Math.min(48, Number(merged.perGroupCooldownHours) || 24));
+    const dailyLimit = Math.max(1, Math.min(50, Number(merged.dailyLimit) || 12));
+    const perGroupDailyLimit = Math.max(1, Math.min(5, Number(merged.perGroupDailyLimit) || 1));
+    const perGroupCooldownHours = Math.max(6, Math.min(48, Number(merged.perGroupCooldownHours) || 24));
     const activeStartHour = Math.max(0, Math.min(23, Number.isFinite(Number(merged.activeStartHour)) ? Number(merged.activeStartHour) : 9));
     const activeEndHour = Math.max(0, Math.min(23, Number.isFinite(Number(merged.activeEndHour)) ? Number(merged.activeEndHour) : 21));
-    const activeEndMinute = Math.max(0, Math.min(59, Number.isFinite(Number(merged.activeEndMinute)) ? Number(merged.activeEndMinute) : 30));
-    const autoDeleteDays = Math.max(1, Math.min(30, Number(merged.autoDeleteDays) || 7));
+    const activeEndMinute = (activeStartHour === 0 && activeEndHour === 23 && (!raw || raw.activeEndMinute === undefined))
+      ? 59
+      : Math.max(0, Math.min(59, Number.isFinite(Number(merged.activeEndMinute)) ? Number(merged.activeEndMinute) : 30));
+    const autoDeleteDays = Math.max(1, Math.min(60, Number(merged.autoDeleteDays) || 7));
     const autoBumpDays = Math.max(0, Math.min(30, Number(merged.autoBumpDays) || 0));
 
     return {
       ...merged,
+      distributionMode,
       preset,
       minDelayMin,
       maxDelayMin,
@@ -145,6 +150,40 @@
   }
 
   /**
+   * 將指定時間戳對齊至允許運作時段（若落在非運作時段則順延至下一個 activeStartHour:00）
+   */
+  function alignTimestampToActiveHours(ts, options = {}) {
+    const opts = sanitizeOptions(options);
+    const d = new Date(ts);
+    const mins = d.getHours() * 60 + d.getMinutes();
+    const startMins = opts.activeStartHour * 60;
+    const endMins = opts.activeEndHour * 60 + opts.activeEndMinute;
+
+    if (startMins <= endMins) {
+      if (mins < startMins) {
+        const aligned = new Date(ts);
+        aligned.setHours(opts.activeStartHour, 0, 0, 0);
+        return aligned.getTime();
+      }
+      if (mins > endMins) {
+        const aligned = new Date(ts);
+        aligned.setDate(aligned.getDate() + 1);
+        aligned.setHours(opts.activeStartHour, 0, 0, 0);
+        return aligned.getTime();
+      }
+      return ts;
+    }
+
+    // 跨夜時段（例如 20:00 ~ 06:00），落在 endMins < mins < startMins 之間時對齊今日 startHour
+    if (mins > endMins && mins < startMins) {
+      const aligned = new Date(ts);
+      aligned.setHours(opts.activeStartHour, 0, 0, 0);
+      return aligned.getTime();
+    }
+    return ts;
+  }
+
+  /**
    * 檢查單一社團目前是否允許發文（同一社團每日上限 + 冷卻小時數）
    */
   function canPostToGroup(groupUrl, groupPostLog = {}, options = {}, nowMs = Date.now()) {
@@ -155,19 +194,28 @@
 
     const todayKey = getDayKey(nowMs);
     const todayCount = entry.dayKey === todayKey ? (Number(entry.todayCount) || 0) : 0;
+    const cooldownMs = opts.perGroupCooldownHours * 3600 * 1000;
+    const cooldownEnd = entry.lastPostedAt ? (entry.lastPostedAt + cooldownMs) : 0;
+
     if (todayCount >= opts.perGroupDailyLimit) {
+      const tomorrow = new Date(nowMs);
+      tomorrow.setDate(tomorrow.getDate() + 1);
+      tomorrow.setHours(opts.activeStartHour, 0, 0, 0);
+      const nextAvailableAt = alignTimestampToActiveHours(Math.max(tomorrow.getTime(), cooldownEnd), opts);
       return {
         allowed: false,
-        reason: `今日已在該社團發滿 ${todayCount}/${opts.perGroupDailyLimit} 則`
+        reason: `今日已在該社團發滿 ${todayCount}/${opts.perGroupDailyLimit} 則`,
+        nextAvailableAt
       };
     }
 
-    const cooldownMs = opts.perGroupCooldownHours * 3600 * 1000;
     if (entry.lastPostedAt && nowMs - entry.lastPostedAt < cooldownMs) {
       const remainHours = Math.ceil((cooldownMs - (nowMs - entry.lastPostedAt)) / 3600000);
+      const nextAvailableAt = alignTimestampToActiveHours(cooldownEnd, opts);
       return {
         allowed: false,
-        reason: `仍在同一社團 ${opts.perGroupCooldownHours} 小時冷卻中（約剩 ${remainHours} 小時）`
+        reason: `仍在同一社團 ${opts.perGroupCooldownHours} 小時冷卻中（約剩 ${remainHours} 小時）`,
+        nextAvailableAt
       };
     }
 
@@ -175,24 +223,29 @@
   }
 
   /**
-   * 建立多物件交錯輪播任務清單 (Round-Robin: P0->G0, P1->G1, P2->G2, P0->G3...)
-   * 會自動過濾目前超過單日上限或冷卻中的社團
-   * v3.1: 每個物件資料僅存在 propertyMap 一次（不含圖片本體），task 僅保留引用避免膨脹
+   * 建立多物件交錯輪播任務清單：
+   * - single_round（預設）: 單輪交錯，每個合格社團分配 1 篇（P0->G0, P1->G1...），冷卻中社團略過
+   * - full_matrix（全展開多輪交叉）: 每間物件交叉發遍全部社團（P × G 篇），依拉丁錯位確保相鄰不重複，
+   *   冷卻中社團不丟棄，留待執行階段智慧換位或等待解凍
    */
   function buildInterleavedTasks(properties = [], groups = [], groupPostLog = {}, options = {}, nowMs = Date.now()) {
     const opts = sanitizeOptions(options);
     const validProps = (properties || []).filter((p) => p && (p.fullText || p.parsed?.title));
     const validGroups = (groups || []).filter((g) => g && g.url);
 
-    const eligibleGroups = [];
+    let eligibleGroups = [];
     const skippedGroups = [];
 
-    for (const g of validGroups) {
-      const check = canPostToGroup(g.url, groupPostLog, opts, nowMs);
-      if (check.allowed) {
-        eligibleGroups.push(g);
-      } else {
-        skippedGroups.push({ group: g, reason: check.reason });
+    if (opts.distributionMode === 'full_matrix') {
+      eligibleGroups = validGroups.slice();
+    } else {
+      for (const g of validGroups) {
+        const check = canPostToGroup(g.url, groupPostLog, opts, nowMs);
+        if (check.allowed) {
+          eligibleGroups.push(g);
+        } else {
+          skippedGroups.push({ group: g, reason: check.reason });
+        }
       }
     }
 
@@ -225,13 +278,10 @@
       }
     }
 
-    // 交錯分配：每個合格社團輪流配對物件
     const tasks = [];
     const propCoverCounters = new Map();
 
-    for (let i = 0; i < eligibleGroups.length; i++) {
-      const idxInProps = i % validProps.length;
-      const propKey = resolvedKeys[idxInProps];
+    const addTask = (propKey, groupObj, seq) => {
       const propEntry = propertyMap[propKey];
       const countSoFar = propCoverCounters.get(propKey) || 0;
       propCoverCounters.set(propKey, countSoFar + 1);
@@ -241,19 +291,88 @@
       const coverOffset = opts.rotateCover && imgLen > 1 ? countSoFar % maxRotate : 0;
 
       tasks.push({
-        taskId: `task_${nowMs}_${i}`,
+        taskId: `task_${nowMs}_${seq}`,
         propertyId: propKey,
         propertyTitle: propEntry.parsed?.title || '物件',
         group: {
-          name: eligibleGroups[i].name || 'FB 社團',
-          url: eligibleGroups[i].url
+          name: groupObj.name || 'FB 社團',
+          url: groupObj.url
         },
         coverOffset,
         status: 'pending'
       });
+    };
+
+    if (opts.distributionMode === 'full_matrix') {
+      const P = resolvedKeys.length;
+      const G = eligibleGroups.length;
+      let seq = 0;
+      for (let round = 0; round < P; round++) {
+        for (let gIdx = 0; gIdx < G; gIdx++) {
+          const propIdx = (gIdx + round) % P;
+          addTask(resolvedKeys[propIdx], eligibleGroups[gIdx], seq++);
+        }
+      }
+    } else {
+      for (let i = 0; i < eligibleGroups.length; i++) {
+        const idxInProps = i % resolvedKeys.length;
+        addTask(resolvedKeys[idxInProps], eligibleGroups[i], i);
+      }
     }
 
     return { tasks, propertyMap, skippedGroups };
+  }
+
+  /**
+   * 智慧冷卻調度：從 startIndex 起尋找第一個目前未在冷卻中的 pending 任務。
+   * 若全都還在冷卻中，回傳 runnableIndex = -1 與最早可執行時間 earliestAvailableAt。
+   */
+  function pickNextRunnableTaskIndex(tasks = [], startIndex = 0, groupPostLog = {}, options = {}, nowMs = Date.now()) {
+    const opts = sanitizeOptions(options);
+    let earliestAvailableAt = Infinity;
+    let firstReason = '';
+
+    for (let i = Math.max(0, startIndex); i < tasks.length; i++) {
+      const t = tasks[i];
+      if (!t || t.status !== 'pending') continue;
+      const check = canPostToGroup(t.group?.url, groupPostLog, opts, nowMs);
+      if (check.allowed) {
+        return { runnableIndex: i, earliestAvailableAt: null, reason: '' };
+      }
+      if (!firstReason) firstReason = check.reason || '';
+      if (check.nextAvailableAt && check.nextAvailableAt < earliestAvailableAt) {
+        earliestAvailableAt = check.nextAvailableAt;
+      }
+    }
+
+    return {
+      runnableIndex: -1,
+      earliestAvailableAt: Number.isFinite(earliestAvailableAt) ? earliestAvailableAt : (nowMs + 3600 * 1000),
+      reason: firstReason || '所有剩餘社團目前都在冷卻中'
+    };
+  }
+
+  /**
+   * 評估目前風控設定是否有偏高風險項目，回傳提醒文字陣列（安全時為空陣列）
+   */
+  function evaluateRiskWarnings(options = {}) {
+    const opts = sanitizeOptions(options);
+    const warnings = [];
+
+    if (opts.dailyLimit > 20) {
+      warnings.push(`單日上限設為 ${opts.dailyLimit} 篇（偏高）：僅建議資深活躍老帳號使用，新帳／低互動帳號易觸發臉書鎖號。`);
+    }
+    if (opts.perGroupCooldownHours < 12 || opts.perGroupDailyLimit > 1) {
+      warnings.push(`同一社團頻率偏高（每日 ${opts.perGroupDailyLimit} 篇 / 冷卻 ${opts.perGroupCooldownHours} 小時）：請先確認社團版規允許，避免被版主踢出。`);
+    }
+    if (opts.activeStartHour < 7 || opts.activeEndHour >= 23) {
+      warnings.push(`運作時段（${String(opts.activeStartHour).padStart(2, '0')}:00 ～ ${String(opts.activeEndHour).padStart(2, '0')}:${String(opts.activeEndMinute).padStart(2, '0')}）包含深夜或凌晨，較容易觸發臉書機器人異常偵測。`);
+    }
+    if (opts.distributionMode === 'full_matrix' && opts.autoDeleteEnabled && opts.autoDeleteDays < 14) {
+      warnings.push(`已選「全展開多輪交叉」且「${opts.autoDeleteDays} 天自動刪文」：多輪跨日數較長，建議將自動刪文天數調至 14～30 天或暫時取消自動刪舊文。`);
+    }
+
+    return warnings;
   }
 
   /**
@@ -474,8 +593,11 @@
     getDayKey,
     normalizeGroupUrl,
     sanitizeOptions,
+    alignTimestampToActiveHours,
     canPostToGroup,
     buildInterleavedTasks,
+    pickNextRunnableTaskIndex,
+    evaluateRiskWarnings,
     getTaskProperty,
     buildSlimRotationStateForBroadcast,
     computeNextRunTimestamp,

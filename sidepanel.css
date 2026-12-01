@@ -1235,3 +1235,43 @@ main {
 .hidden {
   display: none !important;
 }
+
+.sub-section-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  margin-bottom: 5px;
+  letter-spacing: 0.02em;
+}
+
+.estimate-pill {
+  margin-top: 7px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--emerald-soft);
+  border: 1px solid rgba(15, 61, 46, 0.16);
+  color: var(--emerald-deep);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.risk-warning-box {
+  margin-top: 8px;
+  margin-bottom: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--terracotta-soft);
+  border: 1px solid rgba(200, 100, 50, 0.35);
+  color: #8F421C;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.risk-warning-box ul {
+  margin: 4px 0 0 16px;
+}
+
+.risk-warning-box li {
+  margin-bottom: 2px;
+}

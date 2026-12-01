@@ -890,6 +890,7 @@
       container.appendChild(row);
     });
     el('rotPropSelectedCount').textContent = `${selectedCount} 間`;
+    updateRotationEstimateAndWarnings();
   }
 
   function getFilteredGroups() {
@@ -953,6 +954,7 @@
 
       listEl.appendChild(item);
     });
+    updateRotationEstimateAndWarnings();
   }
 
   el('groupSearchInput').addEventListener('input', renderGroupList);
@@ -1063,6 +1065,9 @@
 
   // --- 風控設定雙向綁定＋即時儲存 ---
   function applySettingsToUI(opts) {
+    const distRadio = document.querySelector(`input[name="distributionMode"][value="${opts.distributionMode || 'single_round'}"]`);
+    if (distRadio) distRadio.checked = true;
+
     const presetRadio = document.querySelector(`input[name="safetyPreset"][value="${opts.preset}"]`);
     if (presetRadio) presetRadio.checked = true;
     el('customDelayRow').classList.toggle('hidden', opts.preset !== 'custom');
@@ -1084,12 +1089,15 @@
     el('chkAutoSubmit').checked = opts.autoSubmit;
     if (el('chkUseAiSpin')) el('chkUseAiSpin').checked = Boolean(opts.useAiSpin);
     updateDailyStatsBadge();
+    updateRotationEstimateAndWarnings();
   }
 
   function readSettingsFromUI() {
+    const distributionMode = document.querySelector('input[name="distributionMode"]:checked')?.value || 'single_round';
     const preset = document.querySelector('input[name="safetyPreset"]:checked')?.value || 'steady';
     return RotationCore.sanitizeOptions({
       ...rotationSettings,
+      distributionMode,
       preset,
       minDelayMin: el('minDelayMin').value,
       maxDelayMin: el('maxDelayMin').value,
@@ -1115,6 +1123,10 @@
     applySettingsToUI(rotationSettings);
     await chrome.storage.local.set({ rotationSettings });
   }
+
+  document.querySelectorAll('input[name="distributionMode"]').forEach((r) => {
+    r.addEventListener('change', saveRotationSettingsFromUI);
+  });
 
   document.querySelectorAll('input[name="safetyPreset"]').forEach((r) => {
     r.addEventListener('change', () => {
@@ -1144,6 +1156,44 @@
     el('dailyStatsBadge').textContent = `今日已發 ${cnt} / ${rotationSettings.dailyLimit}`;
   }
 
+  function updateRotationEstimateAndWarnings() {
+    const estEl = el('rotationPlanEstimate');
+    if (estEl) {
+      let propCount = 0;
+      if (selectedRotationPropIds.has('__current__') && (currentDraft.parsed?.title || currentDraft.fullTextOverride)) {
+        propCount++;
+      }
+      propertyLibrary.forEach((item) => {
+        if (selectedRotationPropIds.has(item.id)) propCount++;
+      });
+      const groupCount = savedGroups.filter((g) => g.checked).length;
+
+      if (propCount > 0 && groupCount > 0) {
+        const isMatrix = rotationSettings.distributionMode === 'full_matrix';
+        const totalPosts = isMatrix ? propCount * groupCount : groupCount;
+        const estDays = Math.max(1, Math.ceil(totalPosts / Math.max(1, rotationSettings.dailyLimit)));
+        estEl.classList.remove('hidden');
+        estEl.innerHTML = isMatrix
+          ? `<span class="mono">試算：${propCount} 案 × ${groupCount} 社團 ＝ 共 ${totalPosts} 篇</span>（依每日上限約需 <span class="mono">${estDays}</span> 天自動跨日發完）`
+          : `<span class="mono">單輪交錯：${propCount} 案分攤 ${groupCount} 社團 ＝ 共 ${totalPosts} 篇</span>（約需 <span class="mono">${estDays}</span> 天完成）`;
+      } else {
+        estEl.classList.add('hidden');
+      }
+    }
+
+    const warnBox = el('riskWarningBanner');
+    if (warnBox && typeof RotationCore.evaluateRiskWarnings === 'function') {
+      const warnings = RotationCore.evaluateRiskWarnings(rotationSettings);
+      if (warnings.length > 0) {
+        warnBox.classList.remove('hidden');
+        warnBox.innerHTML = `<strong>帳號風險提醒（資深老帳可自行斟酌）：</strong><ul>${warnings.map((w) => `<li>${w}</li>`).join('')}</ul>`;
+      } else {
+        warnBox.classList.add('hidden');
+        warnBox.innerHTML = '';
+      }
+    }
+  }
+
   // --- 輪播儀表板狀態渲染 ---
   function renderRotationState(state) {
     latestRotationState = state;
@@ -1165,7 +1215,7 @@
       return;
     }
 
-    const activeStatuses = ['running_step', 'waiting_alarm', 'waiting_active_hours', 'waiting_next_day', 'paused', 'waiting_manual'];
+    const activeStatuses = ['running_step', 'waiting_alarm', 'waiting_active_hours', 'waiting_next_day', 'waiting_cooldown', 'paused', 'waiting_manual'];
     const isActive = activeStatuses.includes(state.status);
     btnStart.disabled = isActive;
     btnPause.disabled = !isActive;
@@ -1179,15 +1229,19 @@
     logBox.textContent = state.lastMessage || '';
 
     if (countdownInterval) clearInterval(countdownInterval);
-    if (state.nextRunAt && ['waiting_alarm', 'waiting_active_hours', 'waiting_next_day'].includes(state.status)) {
+    if (state.nextRunAt && ['waiting_alarm', 'waiting_active_hours', 'waiting_next_day', 'waiting_cooldown'].includes(state.status)) {
       cdEl.classList.remove('hidden');
       const tick = () => {
         const diffSec = Math.max(0, Math.round((state.nextRunAt - Date.now()) / 1000));
-        const min = Math.floor(diffSec / 60);
+        const hrs = Math.floor(diffSec / 3600);
+        const min = Math.floor((diffSec % 3600) / 60);
         const sec = diffSec % 60;
+        const timeText = hrs > 0
+          ? `${hrs} 小時 ${String(min).padStart(2, '0')} 分 ${String(sec).padStart(2, '0')} 秒`
+          : `${min} 分 ${String(sec).padStart(2, '0')} 秒`;
         const msg = diffSec === 0
           ? '即將觸發下一篇發文...'
-          : `距離下次發文 ${min} 分 ${String(sec).padStart(2, '0')} 秒（可關閉側邊欄去忙別的事）`;
+          : `距離下次發文 ${timeText}（可關閉側邊欄去忙別的事）`;
         cdEl.innerHTML = `${SVG_CLOCK}<span class="mono">${msg}</span>`;
       };
       tick();
@@ -1241,6 +1295,14 @@
 
     if (rotationSettings.preset === 'quick' && selectedGroups.length > 5) {
       const ok = confirm(`您選擇了「輕量快速模式」，但勾選了 ${selectedGroups.length} 個社團。為保護帳號安全，建議改用「穩健全日模式」或減少至 5 個以內。確定仍要繼續嗎？`);
+      if (!ok) return;
+    }
+
+    const warnings = typeof RotationCore.evaluateRiskWarnings === 'function'
+      ? RotationCore.evaluateRiskWarnings(rotationSettings)
+      : [];
+    if (warnings.length > 0) {
+      const ok = confirm(`目前的風控設定有以下提醒：\n\n• ${warnings.join('\n• ')}\n\n確定仍要啟動輪播排程嗎？`);
       if (!ok) return;
     }
 
@@ -1473,7 +1535,7 @@
     if (!confirm('確定要清除雲端同步規則，還原為外掛本機內建規則嗎？')) return;
     await chrome.storage.local.remove(['remoteSelectors', 'remoteSelectorsMeta', 'remoteSelectorsUrl']);
     el('remoteSelectorsUrl').value = DEFAULT_REMOTE_SELECTORS_URL;
-    el('selectorsMetaText').textContent = '目前規則版本：v3.2.0（本機內建）';
+    el('selectorsMetaText').textContent = '目前規則版本：v3.3.0（本機內建）';
     const msgEl = el('selectorsSyncMsg');
     msgEl.classList.remove('hidden', 'error-text');
     msgEl.classList.add('success-text');

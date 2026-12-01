@@ -178,4 +178,66 @@ assertEqual(dueBump.length, 1, '3天頂文應篩選出 8 天前發的 active 貼
 const anomHit = RotationCore.detectAnomalyText('抱歉，您目前暫時無法使用此功能，請稍後再試。', ['暫時受到限制', '您目前暫時無法使用此功能']);
 assertEqual(anomHit, '您目前暫時無法使用此功能', '應正確偵測臉書風控關鍵字');
 
+// --- Test 8: 全展開多輪交叉 (full_matrix: 3案 × 4社團 = 12篇) ---
+const matrixProps = [
+  { id: 'p1', parsed: { title: 'A屋' }, fullText: 'A', images: [{ id: 'i1' }, { id: 'i2' }, { id: 'i3' }, { id: 'i4' }] },
+  { id: 'p2', parsed: { title: 'B屋' }, fullText: 'B', images: [{ id: 'i5' }, { id: 'i6' }] },
+  { id: 'p3', parsed: { title: 'C屋' }, fullText: 'C', images: [{ id: 'i7' }] }
+];
+const matrixOpts = RotationCore.sanitizeOptions({ distributionMode: 'full_matrix', dailyLimit: 20 });
+const { tasks: matrixTasks, skippedGroups: matrixSkipped } = RotationCore.buildInterleavedTasks(
+  matrixProps,
+  groups,
+  groupLog,
+  matrixOpts,
+  nowTs
+);
+assertEqual(matrixSkipped.length, 0, 'full_matrix 不應預先丟棄冷卻中的社團');
+assertEqual(matrixTasks.length, 12, '3 案 × 4 社團應展開為 12 筆任務');
+const pairSet = new Set();
+const p1Offsets = [];
+for (let i = 0; i < matrixTasks.length; i++) {
+  const t = matrixTasks[i];
+  pairSet.add(`${t.propertyId}|${t.group.url}`);
+  if (t.propertyId === 'p1') p1Offsets.push(t.coverOffset);
+  if (i > 0) {
+    assert(t.propertyId !== matrixTasks[i - 1].propertyId, `相鄰任務 ${i} 物件不應相同`);
+    assert(t.group.url !== matrixTasks[i - 1].group.url, `相鄰任務 ${i} 社團不應相同`);
+  }
+}
+assertEqual(pairSet.size, 12, '12 筆任務應完整涵蓋所有物件與社團組合且不重複');
+assertEqual(JSON.stringify(p1Offsets), JSON.stringify([0, 1, 2, 0]), 'A屋首圖應依 0,1,2,0 輪換');
+
+// --- Test 9: 放寬護欄上限與風險評估 ---
+const highOpts = RotationCore.sanitizeOptions({
+  distributionMode: 'full_matrix',
+  dailyLimit: 50,
+  perGroupDailyLimit: 5,
+  perGroupCooldownHours: 6,
+  activeStartHour: 0,
+  activeEndHour: 23,
+  autoDeleteDays: 60
+});
+assertEqual(highOpts.dailyLimit, 50, '放寬後單日上限應允許 50');
+assertEqual(highOpts.perGroupDailyLimit, 5, '放寬後同社團單日上限應允許 5');
+assertEqual(highOpts.perGroupCooldownHours, 6, '放寬後同社團冷卻應允許 6 小時');
+assertEqual(highOpts.activeEndMinute, 59, '0~23 時設定應自動涵蓋至 23:59');
+assertEqual(highOpts.autoDeleteDays, 60, '放寬後自動刪文天數應允許 60 天');
+
+const warns = RotationCore.evaluateRiskWarnings({ ...highOpts, autoDeleteEnabled: true, autoDeleteDays: 7 });
+assertEqual(warns.length, 4, '同時觸及 4 項高風險參數應回傳 4 條提醒');
+assertEqual(RotationCore.evaluateRiskWarnings(defaultOpts).length, 0, '預設安全設定不應出現風險提醒');
+
+// --- Test 10: 智慧冷卻調度 pickNextRunnableTaskIndex ---
+const cooldownTasks = [
+  { taskId: 't0', status: 'pending', group: { name: '社團2(冷卻)', url: 'https://www.facebook.com/groups/g2/' } },
+  { taskId: 't1', status: 'pending', group: { name: '社團3(可發)', url: 'https://www.facebook.com/groups/g3/' } }
+];
+const pickHit = RotationCore.pickNextRunnableTaskIndex(cooldownTasks, 0, groupLog, defaultOpts, nowTs);
+assertEqual(pickHit.runnableIndex, 1, '第0個社團冷卻中應跳選後面可發的社團3');
+
+const pickNone = RotationCore.pickNextRunnableTaskIndex([cooldownTasks[0]], 0, groupLog, defaultOpts, nowTs);
+assertEqual(pickNone.runnableIndex, -1, '全部剩餘社團冷卻中應回傳 -1');
+assert(pickNone.earliestAvailableAt > nowTs, '應回傳未來的最早解凍時間戳');
+
 print('ALL_JS_UNIT_TESTS_PASSED');

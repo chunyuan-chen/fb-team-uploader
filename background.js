@@ -280,7 +280,7 @@ async function scheduleNextRotationAlarm(state) {
 async function resumeRotationAlarmIfNeeded() {
   const { rotationState } = await getStorage(['rotationState']);
   if (!rotationState) return;
-  if (['waiting_alarm', 'waiting_active_hours', 'waiting_next_day', 'running_step'].includes(rotationState.status)) {
+  if (['waiting_alarm', 'waiting_active_hours', 'waiting_next_day', 'waiting_cooldown', 'running_step'].includes(rotationState.status)) {
     const alarm = await chrome.alarms.get(ALARM_ROTATION);
     if (!alarm) {
       const targetTime = Math.max(Date.now() + 4000, rotationState.nextRunAt || Date.now() + 4000);
@@ -331,25 +331,56 @@ async function executeRotationStep() {
       return;
     }
 
-    const task = tasks[idx];
-    const taskProp = RotationCore.getTaskProperty(rotationState, task) || {};
-    const taskTitle = taskProp.parsed?.title || task.propertyTitle || '物件';
+    let task = tasks[idx];
 
     // 檢查同一社團冷卻與單日限制
-    const groupCheck = RotationCore.canPostToGroup(task.group.url, groupPostLog || {}, opts, nowMs);
-    if (!groupCheck.allowed) {
-      task.status = 'skipped';
-      task.note = groupCheck.reason;
-      rotationState.currentIndex = idx + 1;
-      rotationState.lastMessage = `⏭️ 略過「${task.group.name}」：${groupCheck.reason}`;
-      await updateAndBroadcastRotation(rotationState);
-      if (rotationState.currentIndex < tasks.length) {
-        chrome.alarms.create(ALARM_ROTATION, { when: Date.now() + 2000 });
-      } else {
-        await executeRotationStep();
+    if (opts.distributionMode === 'full_matrix') {
+      const pick = RotationCore.pickNextRunnableTaskIndex(tasks, idx, groupPostLog || {}, opts, nowMs);
+      if (pick.runnableIndex === -1) {
+        const wakeAt = Math.max(
+          nowMs + 60000,
+          (pick.earliestAvailableAt || (nowMs + 3600 * 1000)) + Math.floor(Math.random() * 180000)
+        );
+        const wakeStr = new Date(wakeAt).toLocaleString('zh-TW', {
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false
+        });
+        rotationState.status = 'waiting_cooldown';
+        rotationState.nextRunAt = wakeAt;
+        rotationState.lastMessage = `所有剩餘社團目前冷卻中，將於解凍後（約 ${wakeStr}）自動接續執行，一篇不漏。`;
+        await updateAndBroadcastRotation(rotationState);
+        await chrome.alarms.clear(ALARM_ROTATION);
+        chrome.alarms.create(ALARM_ROTATION, { when: wakeAt });
+        return;
       }
-      return;
+      if (pick.runnableIndex > idx) {
+        const tmp = tasks[idx];
+        tasks[idx] = tasks[pick.runnableIndex];
+        tasks[pick.runnableIndex] = tmp;
+        task = tasks[idx];
+      }
+    } else {
+      const groupCheck = RotationCore.canPostToGroup(task.group.url, groupPostLog || {}, opts, nowMs);
+      if (!groupCheck.allowed) {
+        task.status = 'skipped';
+        task.note = groupCheck.reason;
+        rotationState.currentIndex = idx + 1;
+        rotationState.lastMessage = `略過「${task.group.name}」：${groupCheck.reason}`;
+        await updateAndBroadcastRotation(rotationState);
+        if (rotationState.currentIndex < tasks.length) {
+          chrome.alarms.create(ALARM_ROTATION, { when: Date.now() + 2000 });
+        } else {
+          chrome.alarms.create(ALARM_ROTATION, { when: Date.now() + 1000 });
+        }
+        return;
+      }
     }
+
+    const taskProp = RotationCore.getTaskProperty(rotationState, task) || {};
+    const taskTitle = taskProp.parsed?.title || task.propertyTitle || '物件';
 
     rotationState.status = 'running_step';
     rotationState.lastMessage = `🚀 (${idx + 1}/${tasks.length}) 正在前往「${task.group.name}」填入「${taskTitle}」...`;
@@ -913,7 +944,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === 'START_ROTATION') {
     (async () => {
       const { rotationState: cur, groupPostLog } = await getStorage(['rotationState', 'groupPostLog']);
-      if (cur && ['running_step', 'waiting_alarm', 'waiting_manual'].includes(cur.status)) {
+      if (cur && ['running_step', 'waiting_alarm', 'waiting_manual', 'waiting_cooldown'].includes(cur.status)) {
         return { ok: false, error: '目前已有輪播排程正在進行中，請先暫停或中止' };
       }
 
