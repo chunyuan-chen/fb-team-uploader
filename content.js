@@ -174,6 +174,32 @@
     return null;
   }
 
+  // 防呆 3: 若發文彈窗尚未載入圖片上傳欄位，嘗試點擊「相片／影片」按鈕喚出
+  async function ensureFileInputInRoot(root = document) {
+    let fileInput = findFileInput(root);
+    if (fileInput) return fileInput;
+
+    const photoLabels = SELECTORS().composerPhotoButtonLabels || ['相片／影片', '相片/影片', 'Photo/video'];
+    const btns = Array.from(root.querySelectorAll('div[role="button"], button'));
+    const photoBtn = btns.find((btn) => {
+      const rect = btn.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return false;
+      const aria = (btn.getAttribute('aria-label') || '').trim();
+      const txt = (btn.innerText || '').trim();
+      return photoLabels.some((kw) => aria === kw || aria.includes(kw) || txt === kw || txt.includes(kw));
+    });
+
+    if (photoBtn) {
+      photoBtn.click();
+      for (let i = 0; i < 10; i++) {
+        await sleep(250);
+        fileInput = findFileInput(root);
+        if (fileInput) return fileInput;
+      }
+    }
+    return null;
+  }
+
   // A5: 首圖輪換排序
   function reorderCoverImages(imageList, coverOffset = 0) {
     if (!Array.isArray(imageList) || imageList.length <= 1 || !coverOffset) {
@@ -240,9 +266,9 @@
   async function uploadImagesToFB(imageList, root = document, options = {}) {
     if (!imageList || imageList.length === 0) return { uploaded: 0 };
 
-    const fileInput = findFileInput(root);
+    const fileInput = await ensureFileInputInRoot(root);
     if (!fileInput) {
-      throw new Error('找不到圖片上傳欄位，請確認目前停留在發文或上架頁面。');
+      throw new Error('找不到發文彈窗的圖片上傳欄位（此社團可能不允許附圖或介面尚未載入）。');
     }
 
     const ordered = reorderCoverImages(imageList, options.coverOffset || 0);
@@ -475,48 +501,114 @@
     }
   }
 
-  // A6: 支援買賣型社團切換「展開討論」並開啟發文視窗
+  // 防呆 1: 嚴格驗證只抓取「社團發文彈窗」內的輸入框，徹底封鎖貼文底下留言框／聊天框
+  function findValidGroupComposerDialogTextbox() {
+    const postLabels = SELECTORS().groupPostButtonLabels || ['發佈', '張貼', 'Post'];
+    const titleKeywords = SELECTORS().groupDialogTitleKeywords || ['建立貼文', '建立公開貼文', 'Create post', 'Create a public post'];
+    const excludeLabels = (SELECTORS().commentTextboxExcludeLabels || [
+      '留言', '回覆', '撰寫公開留言', '寫留言', '身分留言',
+      'comment', 'reply', 'write a comment', '傳送訊息', 'message', '搜尋', 'search'
+    ]).map((s) => String(s).toLowerCase());
+
+    const dialogs = Array.from(document.querySelectorAll('div[role="dialog"]'));
+    for (const dialog of dialogs) {
+      if (dialog.closest('div[role="article"]')) continue;
+      const dRect = dialog.getBoundingClientRect();
+      if (dRect.width === 0 || dRect.height === 0) continue;
+
+      const hasPostBtn = Array.from(dialog.querySelectorAll('div[role="button"], button')).some((btn) => {
+        const label = (btn.getAttribute('aria-label') || btn.innerText || '').trim();
+        return postLabels.includes(label);
+      });
+      const headerSnippet = (dialog.innerText || '').slice(0, 120).toLowerCase();
+      const hasComposerTitle = titleKeywords.some((kw) => kw && headerSnippet.includes(kw.toLowerCase()));
+      if (!hasPostBtn && !hasComposerTitle) continue;
+
+      const boxes = Array.from(dialog.querySelectorAll('div[role="textbox"][contenteditable="true"]'));
+      for (const box of boxes) {
+        if (box.closest('div[role="article"]')) continue;
+        const bRect = box.getBoundingClientRect();
+        if (bRect.width === 0 || bRect.height === 0) continue;
+
+        const hint = `${box.getAttribute('aria-label') || ''} ${box.getAttribute('aria-placeholder') || ''}`.toLowerCase();
+        if (excludeLabels.some((kw) => kw && hint.includes(kw))) {
+          continue;
+        }
+        return box;
+      }
+    }
+    return null;
+  }
+
+  // A6 + 防呆 2: 只鎖定社團頂部發文入口（支援買賣型社團切換「展開討論」），絕不誤點別人貼文內文字
   async function ensureGroupComposerOpen() {
-    let textbox = document.querySelector(SELECTORS().groupDialogTextbox[0]);
+    let textbox = findValidGroupComposerDialogTextbox();
     if (textbox) return textbox;
 
-    // 若遇到買賣型社團（有「展開討論 / Start discussion」按鈕），先點切換
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    await sleep(300);
+
+    const isInsideExcludedZone = (el) => Boolean(
+      el.closest('div[role="article"], div[role="complementary"], div[role="navigation"]')
+    );
+    const mainRoot = document.querySelector('div[role="main"]') || document.body;
+
+    // 若遇到買賣型社團（有「展開討論 / 討論」按鈕），先點切換
     const tabLabels = SELECTORS().buySellDiscussionTabs || [];
-    const discCandidates = Array.from(document.querySelectorAll('div[role="button"], a[role="tab"], span'));
+    const discCandidates = Array.from(mainRoot.querySelectorAll('div[role="button"], a[role="tab"], span'));
     for (const el of discCandidates) {
+      if (isInsideExcludedZone(el)) continue;
       const rect = el.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) continue;
       const txt = (el.innerText || el.getAttribute('aria-label') || '').trim();
       if (!txt || txt.length > 20) continue;
       if (tabLabels.some((kw) => txt === kw)) {
-        el.click();
-        await sleep(700);
+        (el.closest('div[role="button"], a[role="tab"]') || el).click();
+        await sleep(900);
         break;
       }
     }
 
-    textbox = document.querySelector(SELECTORS().groupDialogTextbox[0]);
+    textbox = findValidGroupComposerDialogTextbox();
     if (textbox) return textbox;
 
-    const candidates = Array.from(document.querySelectorAll('div[role="button"], span'));
-    for (const el of candidates) {
-      const rect = el.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) continue;
-      const txt = (el.innerText || el.getAttribute('aria-label') || '').trim();
-      if (!txt || txt.length > 35) continue;
-      if (SELECTORS().groupComposerTriggers.some((kw) => txt.includes(kw))) {
-        el.click();
-        break;
+    const clickTopComposerTrigger = () => {
+      const triggers = SELECTORS().groupComposerTriggers || [];
+      const maxTop = Math.max(900, window.innerHeight * 1.15);
+      const candidates = Array.from(mainRoot.querySelectorAll('div[role="button"], span'));
+      for (const el of candidates) {
+        if (isInsideExcludedZone(el)) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) continue;
+        if (rect.top < 0 || rect.top > maxTop) continue;
+        const txt = (el.innerText || el.getAttribute('aria-label') || '').trim();
+        if (!txt || txt.length > 35) continue;
+        if (triggers.some((kw) => txt.includes(kw))) {
+          (el.closest('div[role="button"]') || el).click();
+          return true;
+        }
       }
-    }
+      return false;
+    };
 
-    for (let i = 0; i < 24; i++) {
+    clickTopComposerTrigger();
+    for (let i = 0; i < 32; i++) {
       await sleep(250);
-      textbox = document.querySelector(SELECTORS().groupDialogTextbox[0]);
+      textbox = findValidGroupComposerDialogTextbox();
       if (textbox) return textbox;
     }
 
-    return document.querySelector(SELECTORS().groupDialogTextbox[1]);
+    // 首次若因社團頂部尚在渲染未點開，捲回頂部重試一次
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    await sleep(800);
+    clickTopComposerTrigger();
+    for (let i = 0; i < 16; i++) {
+      await sleep(250);
+      textbox = findValidGroupComposerDialogTextbox();
+      if (textbox) return textbox;
+    }
+
+    return null;
   }
 
   // C1: 精準捕捉剛發佈的貼文網址（排除置頂貼文＋辨識待審核狀態）
@@ -627,9 +719,9 @@
     document.addEventListener('click', onClick, true);
 
     // 備援輪詢：若發文彈窗已消失，表示可能已完成送出
-    let hadDialog = Boolean(document.querySelector(SELECTORS().groupDialogTextbox[0]));
+    let hadDialog = Boolean(findValidGroupComposerDialogTextbox());
     pollTimer = setInterval(() => {
-      const hasDialogNow = Boolean(document.querySelector(SELECTORS().groupDialogTextbox[0]));
+      const hasDialogNow = Boolean(findValidGroupComposerDialogTextbox());
       if (hadDialog && !hasDialogNow) {
         finish('貼文已送出');
       }
@@ -654,7 +746,15 @@
           showToast(`🛑 ${afterAnomaly}`, 'error');
           return { ok: false, anomaly: true, error: afterAnomaly };
         }
-        const msg = '找不到社團發文輸入框，請確認您已加入此社團或未被禁言。';
+        const msg = '找不到社團發文入口（可能未加入、僅限管理員發文或介面載入逾時，已安全略過避免誤發至別人貼文）。';
+        showToast(`❌ ${msg}`, 'error');
+        throw new Error(msg);
+      }
+
+      // 防呆 4: 雙重確認輸入框確實位於發文彈窗內
+      const dialogRoot = textbox.closest('div[role="dialog"]');
+      if (!dialogRoot) {
+        const msg = '偵測到輸入框不在社團發文彈窗內，已中止填入以避免誤貼至他人貼文。';
         showToast(`❌ ${msg}`, 'error');
         throw new Error(msg);
       }
@@ -668,7 +768,6 @@
 
       let imgCount = 0;
       if (images && images.length > 0) {
-        const dialogRoot = textbox.closest('div[role="dialog"]') || document;
         const res = await uploadImagesToFB(images, dialogRoot, {
           antiDupImage: payload.antiDupImage !== false,
           coverOffset: payload.coverOffset || 0

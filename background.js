@@ -505,7 +505,7 @@ async function executeRotationStep() {
       task.status = 'failed';
       task.note = err.message;
 
-      if (rotationState.consecutiveFailures >= 2) {
+      if (rotationState.consecutiveFailures >= 3) {
         rotationState.status = 'blocked_anomaly';
         rotationState.nextRunAt = null;
         rotationState.lastMessage = `🛑 連續失敗 ${rotationState.consecutiveFailures} 次已自動暫停保護帳號（最後錯誤：${err.message}）`;

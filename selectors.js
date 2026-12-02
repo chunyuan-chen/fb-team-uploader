@@ -4,8 +4,8 @@
  */
 (() => {
   const DEFAULT_SELECTORS = {
-    version: '3.0.0',
-    updatedAt: '2026-11-29',
+    version: '3.3.1',
+    updatedAt: '2026-12-02',
     fileInput: [
       'input[type="file"][accept*="image"]',
       'input[type="file"][multiple]',
@@ -15,7 +15,9 @@
       '留個言吧',
       '建立公開貼文',
       '在想些什麼',
+      '你在想什麼',
       '撰寫貼文',
+      '分享一些想法',
       'Write something',
       'Create a public post',
       'Start a discussion'
@@ -27,8 +29,35 @@
       'Discussion'
     ],
     groupDialogTextbox: [
-      'div[role="dialog"] div[role="textbox"][contenteditable="true"]',
-      'div[role="textbox"][contenteditable="true"]'
+      'div[role="dialog"] div[role="textbox"][contenteditable="true"]'
+    ],
+    groupDialogTitleKeywords: [
+      '建立貼文',
+      '建立公開貼文',
+      'Create post',
+      'Create a public post'
+    ],
+    commentTextboxExcludeLabels: [
+      '留言',
+      '回覆',
+      '撰寫公開留言',
+      '寫留言',
+      '身分留言',
+      'comment',
+      'reply',
+      'write a comment',
+      '傳送訊息',
+      'message',
+      '搜尋',
+      'search'
+    ],
+    composerPhotoButtonLabels: [
+      '相片／影片',
+      '相片/影片',
+      '新增相片／影片',
+      '新增相片/影片',
+      'Photo/video',
+      'Add photos/videos'
     ],
     groupPostButtonLabels: ['發佈', '張貼', 'Post'],
     marketplaceDropdowns: {

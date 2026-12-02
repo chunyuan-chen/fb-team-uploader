@@ -1535,7 +1535,7 @@
     if (!confirm('確定要清除雲端同步規則，還原為外掛本機內建規則嗎？')) return;
     await chrome.storage.local.remove(['remoteSelectors', 'remoteSelectorsMeta', 'remoteSelectorsUrl']);
     el('remoteSelectorsUrl').value = DEFAULT_REMOTE_SELECTORS_URL;
-    el('selectorsMetaText').textContent = '目前規則版本：v3.3.0（本機內建）';
+    el('selectorsMetaText').textContent = '目前規則版本：v3.3.1（本機內建）';
     const msgEl = el('selectorsSyncMsg');
     msgEl.classList.remove('hidden', 'error-text');
     msgEl.classList.add('success-text');

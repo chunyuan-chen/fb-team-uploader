@@ -5,7 +5,7 @@ import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DIST_DIR = os.path.join(ROOT, "dist")
-ZIP_PATH = os.path.join(DIST_DIR, "fb-team-uploader-v3.3.zip")
+ZIP_PATH = os.path.join(DIST_DIR, "fb-team-uploader-v3.3.1.zip")
 
 EXTENSION_FILES = [
     "manifest.json",
@@ -30,13 +30,21 @@ def verify_json_and_manifest():
     with open(os.path.join(ROOT, "manifest.json"), encoding="utf-8") as f:
         manifest = json.load(f)
     assert manifest["manifest_version"] == 3
-    assert manifest["version"] == "3.3.0"
+    assert manifest["version"] == "3.3.1"
     for perm in ["sidePanel", "alarms", "storage", "unlimitedStorage", "notifications", "scripting"]:
         assert perm in manifest["permissions"], f"Missing permission: {perm}"
 
     with open(os.path.join(ROOT, "selectors.json"), encoding="utf-8") as f:
         sel = json.load(f)
-    for key in ["fileInput", "groupComposerTriggers", "marketplaceFieldLabels", "anomalyKeywords", "pendingApprovalKeywords"]:
+    for key in [
+        "fileInput",
+        "groupComposerTriggers",
+        "marketplaceFieldLabels",
+        "anomalyKeywords",
+        "pendingApprovalKeywords",
+        "commentTextboxExcludeLabels",
+        "composerPhotoButtonLabels",
+    ]:
         assert key in sel, f"Missing selector key: {key}"
 
     for rel in EXTENSION_FILES:
