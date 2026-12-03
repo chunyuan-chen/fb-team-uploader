@@ -5,7 +5,7 @@ import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DIST_DIR = os.path.join(ROOT, "dist")
-ZIP_PATH = os.path.join(DIST_DIR, "fb-team-uploader-v3.3.1.zip")
+ZIP_PATH = os.path.join(DIST_DIR, "fb-team-uploader-v3.3.2.zip")
 
 EXTENSION_FILES = [
     "manifest.json",
@@ -30,7 +30,7 @@ def verify_json_and_manifest():
     with open(os.path.join(ROOT, "manifest.json"), encoding="utf-8") as f:
         manifest = json.load(f)
     assert manifest["manifest_version"] == 3
-    assert manifest["version"] == "3.3.1"
+    assert manifest["version"] == "3.3.2"
     for perm in ["sidePanel", "alarms", "storage", "unlimitedStorage", "notifications", "scripting"]:
         assert perm in manifest["permissions"], f"Missing permission: {perm}"
 
@@ -44,6 +44,7 @@ def verify_json_and_manifest():
         "pendingApprovalKeywords",
         "commentTextboxExcludeLabels",
         "composerPhotoButtonLabels",
+        "groupUnpostableSignals",
     ]:
         assert key in sel, f"Missing selector key: {key}"
 
@@ -57,15 +58,20 @@ def verify_json_and_manifest():
 def verify_js_syntax_with_jsc():
     jsc = "/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc"
     js_files = [f for f in EXTENSION_FILES if f.endswith(".js")]
+    use_jsc = os.path.exists(jsc)
     for rel in js_files:
         full = os.path.join(ROOT, rel)
-        with open(full, encoding="utf-8") as f:
-            code = f.read()
-        # Use JS `new Function(...)` inside jsc to validate pure syntax without running browser APIs
-        checker = f"var s = {json.dumps(code)}; new Function(s); print('SYNTAX_OK: {rel}');"
-        res = subprocess.run([jsc, "-e", checker], capture_output=True, text=True)
-        assert res.returncode == 0, f"Syntax error in {rel}:\n{res.stderr}\n{res.stdout}"
-        print(res.stdout.strip())
+        if use_jsc:
+            with open(full, encoding="utf-8") as f:
+                code = f.read()
+            checker = f"var s = {json.dumps(code)}; new Function(s); print('SYNTAX_OK: {rel}');"
+            res = subprocess.run([jsc, "-e", checker], capture_output=True, text=True)
+            assert res.returncode == 0, f"Syntax error in {rel}:\n{res.stderr}\n{res.stdout}"
+            print(res.stdout.strip())
+        else:
+            res = subprocess.run(["node", "--check", full], capture_output=True, text=True)
+            assert res.returncode == 0, f"Syntax error in {rel}:\n{res.stderr}\n{res.stdout}"
+            print(f"SYNTAX_OK: {rel}")
 
 
 def build_zip():

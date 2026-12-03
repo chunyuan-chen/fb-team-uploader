@@ -208,6 +208,24 @@
         <div id="queueLog" class="status-box hidden"></div>
       </div>
 
+      <div id="groupIssuesCard" class="card issue-card hidden">
+        <div class="section-title">
+          <span class="title-with-ico">
+            <svg class="ico-sm" viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" /><line x1="12" y1="9" x2="12" y2="13" /><line x1="12" y1="17" x2="12.01" y2="17" /></svg>
+            <span>略過／異常社團紀錄</span>
+          </span>
+          <span id="groupIssuesCount" class="badge issue-badge mono">0 個</span>
+        </div>
+        <div class="hint-text" style="margin-top:0; margin-bottom:8px;">
+          以下社團在輪播時無法發文或載入逾時，已自動略過並記錄。可點「前往社團」查看原因，或直接取消勾選。
+        </div>
+        <div class="mini-toolbar" style="margin-bottom:8px;">
+          <button type="button" id="btnUncheckAllIssueGroups" class="mini-pill">一鍵全部取消勾選</button>
+          <button type="button" id="btnClearGroupIssues" class="mini-pill">清空紀錄</button>
+        </div>
+        <div id="groupIssuesList" class="issue-list"></div>
+      </div>
+
       <div class="card">
         <div class="section-title">
           <span class="title-with-ico">

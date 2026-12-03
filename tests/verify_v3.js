@@ -19,6 +19,20 @@ function assertEqual(actual, expected, msg) {
   }
 }
 
+if (typeof print === 'undefined') {
+  globalThis.print = console.log;
+}
+if (typeof load === 'undefined') {
+  const fs = require('fs');
+  const path = require('path');
+  const vm = require('vm');
+  globalThis.load = (p) => {
+    const clean = p.replace(/^fb-team-uploader\//, '');
+    const full = path.resolve(__dirname, '..', clean);
+    vm.runInThisContext(fs.readFileSync(full, 'utf8'), { filename: full });
+  };
+}
+
 // 載入純邏輯模組
 load('fb-team-uploader/xls_parser.js');
 load('fb-team-uploader/rotation_core.js');
@@ -239,5 +253,39 @@ assertEqual(pickHit.runnableIndex, 1, '第0個社團冷卻中應跳選後面可�
 const pickNone = RotationCore.pickNextRunnableTaskIndex([cooldownTasks[0]], 0, groupLog, defaultOpts, nowTs);
 assertEqual(pickNone.runnableIndex, -1, '全部剩餘社團冷卻中應回傳 -1');
 assert(pickNone.earliestAvailableAt > nowTs, '應回傳未來的最早解凍時間戳');
+
+// --- Test 11: 略過／異常社團紀錄 upsertGroupIssue ---
+let issues = [];
+issues = RotationCore.upsertGroupIssue(issues, {
+  groupUrl: 'https://www.facebook.com/groups/12345/?ref=share',
+  groupName: '社團A',
+  reasonCode: 'admin_only',
+  reasonLabel: '僅限管理員發文',
+  detail: '偵測到只有管理員可以發文'
+}, 1700000000000);
+assertEqual(issues.length, 1, '新增首筆異常社團應為 1 筆');
+assertEqual(issues[0].count, 1, '首次發生次數應為 1');
+assertEqual(issues[0].normalizedUrl, 'https://www.facebook.com/groups/12345/', '應自動標準化社團網址');
+
+issues = RotationCore.upsertGroupIssue(issues, {
+  groupUrl: 'https://www.facebook.com/groups/99999/',
+  groupName: '社團B',
+  reasonCode: 'not_joined',
+  reasonLabel: '尚未加入社團',
+  detail: '尚未加入'
+}, 1700000010000);
+assertEqual(issues.length, 2, '新增第二筆異常社團應為 2 筆');
+assertEqual(issues[0].groupName, '社團B', '最新發生的應排在最上方');
+
+issues = RotationCore.upsertGroupIssue(issues, {
+  groupUrl: 'https://www.facebook.com/groups/12345',
+  groupName: '社團A',
+  reasonCode: 'admin_only',
+  reasonLabel: '僅限管理員發文',
+  detail: '再次略過'
+}, 1700000020000);
+assertEqual(issues.length, 2, '同網址社團應去重不重複新增');
+assertEqual(issues[0].groupName, '社團A', '重複發生後應移至最上方');
+assertEqual(issues[0].count, 2, '重複發生次數應累加為 2');
 
 print('ALL_JS_UNIT_TESTS_PASSED');
