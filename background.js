@@ -277,6 +277,51 @@ async function scheduleNextRotationAlarm(state) {
   chrome.alarms.create(ALARM_ROTATION, { when: Math.max(nowMs + 5000, plan.nextRunAt) });
 }
 
+// 記錄略過／異常社團至本機儲存、廣播側邊欄並跳桌面提醒
+async function recordGroupIssue({ groupUrl, groupName, reasonCode, reasonLabel, detail }) {
+  const { groupIssuesLog } = await getStorage(['groupIssuesLog']);
+  const updated = RotationCore.upsertGroupIssue(
+    groupIssuesLog || [],
+    { groupUrl, groupName, reasonCode, reasonLabel, detail },
+    Date.now(),
+    100
+  );
+  await setStorage({ groupIssuesLog: updated });
+  broadcastMessage({ type: 'GROUP_ISSUES_UPDATED', issues: updated });
+  notifyDesktop(
+    'grp_issue_' + Date.now(),
+    `⚠️ 已略過社團：${groupName || 'FB 社團'}`,
+    `${reasonLabel || '無法發文'}（已記錄於異常社團清單，可隨時點進社團查看原因）`
+  );
+  return updated;
+}
+
+// 略過未發文的社團後，不浪費完整冷卻時間，僅短暫緩衝即接續下一個社團
+async function scheduleQuickContinueAfterSkip(state, message, delayMs = 18000) {
+  const nowMs = Date.now();
+  const { dailyStats } = await getStorage(['dailyStats']);
+  const plan = RotationCore.computeNextRunTimestamp(nowMs, state.options, dailyStats);
+
+  if (plan.status === 'waiting_next_day' || plan.status === 'waiting_active_hours') {
+    state.status = plan.status;
+    state.nextRunAt = plan.nextRunAt;
+    state.lastMessage = `${message}（${plan.reason}）`;
+    await updateAndBroadcastRotation(state);
+    await chrome.alarms.clear(ALARM_ROTATION);
+    chrome.alarms.create(ALARM_ROTATION, { when: Math.max(nowMs + 5000, plan.nextRunAt) });
+    return;
+  }
+
+  const nextAt = nowMs + Math.max(10000, delayMs);
+  state.status = 'waiting_alarm';
+  state.nextRunAt = nextAt;
+  state.lastMessage = message;
+  await updateAndBroadcastRotation(state);
+
+  await chrome.alarms.clear(ALARM_ROTATION);
+  chrome.alarms.create(ALARM_ROTATION, { when: nextAt });
+}
+
 async function resumeRotationAlarmIfNeeded() {
   const { rotationState } = await getStorage(['rotationState']);
   if (!rotationState) return;
@@ -408,39 +453,57 @@ async function executeRotationStep() {
 
     let stagedToken = null;
     try {
-      await ensureInjected(tabId);
-
       const rawRefs = Array.isArray(taskProp.imageRefs)
         ? taskProp.imageRefs
         : (Array.isArray(taskProp.images) ? taskProp.images : []);
       const imageIds = rawRefs.map((x) => (typeof x === 'string' ? x : x?.id)).filter(Boolean);
       const inlineImages = imageIds.length === 0 ? rawRefs.filter((x) => x && x.dataUrl) : [];
 
-      if (imageIds.length > 0) {
-        const staged = await MediaStore.stageImagesToTab(tabId, imageIds);
-        stagedToken = staged.token;
-      }
-
-      const payload = {
-        taskId: task.taskId,
-        groupName: task.group.name,
-        parsed: taskProp.parsed || {},
-        fullText: variedText,
-        images: inlineImages,
-        stagedImageToken: stagedToken,
-        autoSubmit: opts.autoSubmit,
-        watchManual: !opts.autoSubmit,
-        antiDupImage: opts.antiDupImage,
-        coverOffset: task.coverOffset || 0
+      const runFillAttempt = async () => {
+        await ensureInjected(tabId);
+        if (imageIds.length > 0) {
+          const staged = await MediaStore.stageImagesToTab(tabId, imageIds);
+          stagedToken = staged.token;
+        }
+        const payload = {
+          taskId: task.taskId,
+          groupName: task.group.name,
+          parsed: taskProp.parsed || {},
+          fullText: variedText,
+          images: inlineImages,
+          stagedImageToken: stagedToken,
+          autoSubmit: opts.autoSubmit,
+          watchManual: !opts.autoSubmit,
+          antiDupImage: opts.antiDupImage,
+          coverOffset: task.coverOffset || 0
+        };
+        const attemptRes = await chrome.tabs.sendMessage(tabId, {
+          action: 'FILL_GROUP_POST',
+          payload
+        });
+        stagedToken = null;
+        return attemptRes;
       };
 
-      const res = await chrome.tabs.sendMessage(tabId, {
-        action: 'FILL_GROUP_POST',
-        payload
-      });
-      stagedToken = null;
+      let res = await runFillAttempt();
 
-      // A4: 異常煞車
+      // 若首次因背景分頁載入慢而找不到發文框，自動重整該社團頁重試 1 次
+      if (res && !res.ok && !res.anomaly && !res.skippedUnpostable && res.retryable) {
+        rotationState.lastMessage = `🔄 (${idx + 1}/${tasks.length}) 「${task.group.name}」首次未偵測到發文入口，正在重整頁面重試一次...`;
+        await updateAndBroadcastRotation(rotationState);
+
+        await chrome.tabs.reload(tabId);
+        await waitForTabComplete(tabId);
+        await sleep(4500);
+
+        const retryCheck = await getStorage(['rotationState']);
+        if (!retryCheck.rotationState || ['paused', 'stopped', 'blocked_anomaly'].includes(retryCheck.rotationState.status)) {
+          return;
+        }
+        res = await runFillAttempt();
+      }
+
+      // A4: 異常煞車（帳號遭限制／驗證碼）
       if (res?.anomaly) {
         rotationState.status = 'blocked_anomaly';
         rotationState.nextRunAt = null;
@@ -448,6 +511,39 @@ async function executeRotationStep() {
         await chrome.alarms.clear(ALARM_ROTATION);
         await updateAndBroadcastRotation(rotationState);
         notifyDesktop('rot_anomaly_' + Date.now(), '⚠️ FB 輪播已自動安全暫停', res.error);
+        return;
+      }
+
+      // 社團本身不可發文（未加入、審核中、僅限管理員、已暫停、需同意規則）→ 記錄並直接略過，不中斷整批排程
+      if (res?.skippedUnpostable) {
+        task.status = 'skipped_unpostable';
+        task.note = res.error || res.reasonLabel;
+        await recordGroupIssue({
+          groupUrl: task.group.url,
+          groupName: task.group.name,
+          reasonCode: res.reasonCode || 'unpostable',
+          reasonLabel: res.reasonLabel || '社團無法發文',
+          detail: res.error || ''
+        });
+
+        rotationState.currentIndex = idx + 1;
+        if (rotationState.currentIndex >= tasks.length) {
+          rotationState.status = 'completed';
+          rotationState.nextRunAt = null;
+          rotationState.lastMessage = `🎉 排程已跑完！（最後一個社團「${task.group.name}」因「${res.reasonLabel}」已略過並記錄）`;
+          if (rotationState.runId) {
+            await MediaStore.deleteImagesByOwner(rotationState.runId).catch(() => {});
+          }
+          await updateAndBroadcastRotation(rotationState);
+          notifyDesktop('rot_all_done_' + Date.now(), 'FB 一鍵上架助手', rotationState.lastMessage);
+          return;
+        }
+
+        await scheduleQuickContinueAfterSkip(
+          rotationState,
+          `⏭️ (${idx + 1}/${tasks.length}) 「${task.group.name}」已自動略過（${res.reasonLabel}，已寫入異常清單），即將繼續下一社團...`,
+          18000
+        );
         return;
       }
 
@@ -495,7 +591,10 @@ async function executeRotationStep() {
 
         await scheduleNextRotationAlarm(rotationState);
       } else {
-        throw new Error(res?.error || '未知錯誤');
+        const errObj = new Error(res?.error || '未知錯誤');
+        errObj.reasonCode = res?.reasonCode || 'other';
+        errObj.reasonLabel = res?.reasonLabel || '發文失敗／逾時';
+        throw errObj;
       }
     } catch (err) {
       if (stagedToken) {
@@ -505,10 +604,18 @@ async function executeRotationStep() {
       task.status = 'failed';
       task.note = err.message;
 
+      await recordGroupIssue({
+        groupUrl: task.group.url,
+        groupName: task.group.name,
+        reasonCode: err.reasonCode || 'other',
+        reasonLabel: err.reasonLabel || '發文失敗／逾時',
+        detail: err.message
+      });
+
       if (rotationState.consecutiveFailures >= 3) {
         rotationState.status = 'blocked_anomaly';
         rotationState.nextRunAt = null;
-        rotationState.lastMessage = `🛑 連續失敗 ${rotationState.consecutiveFailures} 次已自動暫停保護帳號（最後錯誤：${err.message}）`;
+        rotationState.lastMessage = `🛑 連續失敗 ${rotationState.consecutiveFailures} 次已自動暫停保護帳號（最後社團：「${task.group.name}」— ${err.message}；詳細清單已記錄於下方「略過／異常社團紀錄」）`;
         await chrome.alarms.clear(ALARM_ROTATION);
         await updateAndBroadcastRotation(rotationState);
         notifyDesktop('rot_fail_stop_' + Date.now(), '⚠️ FB 輪播已自動暫停', rotationState.lastMessage);
@@ -516,16 +623,17 @@ async function executeRotationStep() {
       }
 
       rotationState.currentIndex = idx + 1;
-      rotationState.lastMessage = `⚠️ (${idx + 1}/${tasks.length}) 「${task.group.name}」略過：${err.message}`;
+      const skipMsg = `⚠️ (${idx + 1}/${tasks.length}) 「${task.group.name}」已略過並記錄：${err.message}`;
       if (rotationState.currentIndex >= tasks.length) {
         rotationState.status = 'completed';
         rotationState.nextRunAt = null;
+        rotationState.lastMessage = skipMsg;
         if (rotationState.runId) {
           await MediaStore.deleteImagesByOwner(rotationState.runId).catch(() => {});
         }
         await updateAndBroadcastRotation(rotationState);
       } else {
-        await scheduleNextRotationAlarm(rotationState);
+        await scheduleQuickContinueAfterSkip(rotationState, skipMsg, 25000);
       }
     }
   } finally {

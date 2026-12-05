@@ -540,75 +540,223 @@
     return null;
   }
 
-  // A6 + 防呆 2: 只鎖定社團頂部發文入口（支援買賣型社團切換「展開討論」），絕不誤點別人貼文內文字
+  // 等待社團主內容區塊實際完成渲染（避免背景分頁被節流時尚未載入完成就誤判）
+  async function waitForGroupMainReady(timeoutMs = 6000) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      if (findValidGroupComposerDialogTextbox()) return true;
+      const mainRoot = document.querySelector('div[role="main"]');
+      const txtLen = (mainRoot?.innerText || '').trim().length;
+      if (mainRoot && txtLen > 40) {
+        return true;
+      }
+      await sleep(300);
+    }
+    return false;
+  }
+
+  // 偵測社團本身是否無法發文（未加入、審核中、僅限管理員發文、已暫停/封存、無法查看、需同意規則）
+  function detectUnpostableGroup() {
+    const signals = SELECTORS().groupUnpostableSignals || {};
+    const notJoinedButtons = (signals.notJoinedButtons || []).map((s) => String(s).toLowerCase());
+    const pendingJoinButtons = (signals.pendingJoinButtons || []).map((s) => String(s).toLowerCase());
+    const adminOnlyKeywords = (signals.adminOnlyKeywords || []).map((s) => String(s).toLowerCase());
+    const pausedOrUnavailableKeywords = (signals.pausedOrUnavailableKeywords || []).map((s) => String(s).toLowerCase());
+    const rulesRequiredKeywords = (signals.rulesRequiredKeywords || []).map((s) => String(s).toLowerCase());
+
+    const mainRoot = document.querySelector('div[role="main"]') || document.body;
+    const isInPostOrSidebar = (el) => Boolean(el.closest('div[role="article"], div[role="complementary"]'));
+
+    // 1. 檢查社團頁首主要按鈕（加入社團 / 取消申請）
+    const headerButtons = Array.from(mainRoot.querySelectorAll('div[role="button"], button'));
+    for (const btn of headerButtons) {
+      if (isInPostOrSidebar(btn)) continue;
+      const rect = btn.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      if (rect.top < 0 || rect.top > 720) continue;
+      const label = (btn.getAttribute('aria-label') || btn.innerText || '').trim().toLowerCase();
+      if (!label || label.length > 30) continue;
+
+      if (notJoinedButtons.includes(label)) {
+        return {
+          reasonCode: 'not_joined',
+          reasonLabel: '尚未加入社團',
+          detail: `偵測到「${(btn.innerText || btn.getAttribute('aria-label') || '').trim()}」按鈕，尚未加入此社團，已自動略過。`
+        };
+      }
+      if (pendingJoinButtons.includes(label)) {
+        return {
+          reasonCode: 'pending_join',
+          reasonLabel: '入社審核中',
+          detail: `偵測到「${(btn.innerText || btn.getAttribute('aria-label') || '').trim()}」按鈕，入社申請尚待審核，已自動略過。`
+        };
+      }
+    }
+
+    // 2. 收集非貼文內容區的提示文字（避免別人貼文內文誤觸）
+    const noticeChunks = [];
+    const textNodes = Array.from(mainRoot.querySelectorAll('h1, h2, h3, span, p, div[role="status"], div[role="alert"]'));
+    for (const node of textNodes) {
+      if (isInPostOrSidebar(node)) continue;
+      const rect = node.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      if (rect.top < 0 || rect.top > 1200) continue;
+      const txt = (node.innerText || '').trim();
+      if (txt && txt.length <= 160) {
+        noticeChunks.push(txt);
+      }
+    }
+    if (noticeChunks.length === 0 && document.body) {
+      noticeChunks.push((document.body.innerText || '').slice(0, 1800));
+    }
+    const noticeTextLower = noticeChunks.join('\n').toLowerCase();
+
+    const findMatch = (keywords) => {
+      for (const kw of keywords) {
+        if (kw && noticeTextLower.includes(kw)) return kw;
+      }
+      return null;
+    };
+
+    const pausedHit = findMatch(pausedOrUnavailableKeywords);
+    if (pausedHit) {
+      return {
+        reasonCode: 'paused_or_unavailable',
+        reasonLabel: '社團已暫停／無法查看',
+        detail: `社團頁面顯示「${pausedHit}」，目前無法發文，已自動略過。`
+      };
+    }
+
+    const adminHit = findMatch(adminOnlyKeywords);
+    if (adminHit) {
+      return {
+        reasonCode: 'admin_only',
+        reasonLabel: '僅限管理員發文',
+        detail: `社團頁面顯示「${adminHit}」，一般成員無法發文，已自動略過。`
+      };
+    }
+
+    const rulesHit = findMatch(rulesRequiredKeywords);
+    if (rulesHit) {
+      return {
+        reasonCode: 'rules_required',
+        reasonLabel: '需先同意社團規則',
+        detail: `社團頁面顯示「${rulesHit}」，請先進入社團確認規則，已自動略過。`
+      };
+    }
+
+    return null;
+  }
+
+  // A6 + 防呆 2: 只鎖定社團頂部發文入口（支援買賣型社團切換「展開討論」與不可發文偵測），絕不誤點別人貼文內文字
   async function ensureGroupComposerOpen() {
+    await waitForGroupMainReady(6000);
+
     let textbox = findValidGroupComposerDialogTextbox();
-    if (textbox) return textbox;
+    if (textbox) return { textbox, unpostable: null };
 
     window.scrollTo({ top: 0, behavior: 'instant' });
     await sleep(300);
 
-    const isInsideExcludedZone = (el) => Boolean(
+    const isInsidePostOrSidebar = (el) => Boolean(
+      el.closest('div[role="article"], div[role="complementary"]')
+    );
+    const isInsideExcludedTriggerZone = (el) => Boolean(
       el.closest('div[role="article"], div[role="complementary"], div[role="navigation"]')
     );
-    const mainRoot = document.querySelector('div[role="main"]') || document.body;
+    const getMainRoot = () => document.querySelector('div[role="main"]') || document.body;
 
-    // 若遇到買賣型社團（有「展開討論 / 討論」按鈕），先點切換
-    const tabLabels = SELECTORS().buySellDiscussionTabs || [];
-    const discCandidates = Array.from(mainRoot.querySelectorAll('div[role="button"], a[role="tab"], span'));
-    for (const el of discCandidates) {
-      if (isInsideExcludedZone(el)) continue;
-      const rect = el.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) continue;
-      const txt = (el.innerText || el.getAttribute('aria-label') || '').trim();
-      if (!txt || txt.length > 20) continue;
-      if (tabLabels.some((kw) => txt === kw)) {
-        (el.closest('div[role="button"], a[role="tab"]') || el).click();
-        await sleep(900);
-        break;
-      }
-    }
-
-    textbox = findValidGroupComposerDialogTextbox();
-    if (textbox) return textbox;
-
-    const clickTopComposerTrigger = () => {
+    const clickTopComposerTrigger = (maxTopOverride) => {
+      const mainRoot = getMainRoot();
       const triggers = SELECTORS().groupComposerTriggers || [];
-      const maxTop = Math.max(900, window.innerHeight * 1.15);
-      const candidates = Array.from(mainRoot.querySelectorAll('div[role="button"], span'));
+      const maxTop = maxTopOverride || Math.max(1500, window.innerHeight * 1.8);
+      const candidates = Array.from(mainRoot.querySelectorAll('div[role="button"], a[role="button"], span'));
       for (const el of candidates) {
-        if (isInsideExcludedZone(el)) continue;
+        if (isInsideExcludedTriggerZone(el)) continue;
         const rect = el.getBoundingClientRect();
         if (rect.width === 0 || rect.height === 0) continue;
         if (rect.top < 0 || rect.top > maxTop) continue;
         const txt = (el.innerText || el.getAttribute('aria-label') || '').trim();
-        if (!txt || txt.length > 35) continue;
-        if (triggers.some((kw) => txt.includes(kw))) {
-          (el.closest('div[role="button"]') || el).click();
+        if (!txt || txt.length > 40) continue;
+        if (triggers.some((kw) => kw && txt.toLowerCase().includes(String(kw).toLowerCase()))) {
+          (el.closest('div[role="button"], a[role="button"]') || el).click();
           return true;
         }
       }
       return false;
     };
 
-    clickTopComposerTrigger();
-    for (let i = 0; i < 32; i++) {
-      await sleep(250);
-      textbox = findValidGroupComposerDialogTextbox();
-      if (textbox) return textbox;
+    const clickBuySellDiscussionTab = () => {
+      const mainRoot = getMainRoot();
+      const tabLabels = (SELECTORS().buySellDiscussionTabs || []).map((s) => String(s).toLowerCase());
+      const discCandidates = Array.from(mainRoot.querySelectorAll('div[role="button"], a[role="tab"], a[role="link"], span'));
+      for (const el of discCandidates) {
+        if (isInsidePostOrSidebar(el)) continue;
+        const clickable = el.closest('div[role="button"], a[role="tab"], a[role="link"]') || el;
+        if (clickable.getAttribute('aria-selected') === 'true') continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) continue;
+        if (rect.top < 0 || rect.top > 950) continue;
+        const txt = (el.innerText || el.getAttribute('aria-label') || '').trim();
+        if (!txt || txt.length > 24) continue;
+        const lower = txt.toLowerCase();
+        if (tabLabels.some((kw) => lower === kw)) {
+          clickable.click();
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const pollForComposerDialog = async (rounds = 24) => {
+      for (let i = 0; i < rounds; i++) {
+        await sleep(250);
+        const found = findValidGroupComposerDialogTextbox();
+        if (found) return found;
+      }
+      return null;
+    };
+
+    // 1. 直接嘗試點擊頂部發文入口
+    if (clickTopComposerTrigger()) {
+      textbox = await pollForComposerDialog(24);
+      if (textbox) return { textbox, unpostable: null };
     }
 
-    // 首次若因社團頂部尚在渲染未點開，捲回頂部重試一次
+    // 2. 若找不到入口，先檢查是否為「不可發文社團」，命中即刻略過不空等
+    const earlyUnpostable = detectUnpostableGroup();
+    if (earlyUnpostable) {
+      return { textbox: null, unpostable: earlyUnpostable };
+    }
+
+    // 3. 嘗試切換買賣型社團「展開討論 / 討論」分頁
+    if (clickBuySellDiscussionTab()) {
+      await sleep(1400);
+      textbox = findValidGroupComposerDialogTextbox();
+      if (textbox) return { textbox, unpostable: null };
+      if (clickTopComposerTrigger()) {
+        textbox = await pollForComposerDialog(24);
+        if (textbox) return { textbox, unpostable: null };
+      }
+    }
+
+    // 4. 若封面圖＋置頂公告較高，稍微往下捲動再找一次
+    window.scrollTo({ top: 450, behavior: 'instant' });
+    await sleep(600);
+    if (clickTopComposerTrigger()) {
+      textbox = await pollForComposerDialog(16);
+      if (textbox) return { textbox, unpostable: null };
+    }
+
+    // 5. 捲回頂部最後重試一次
     window.scrollTo({ top: 0, behavior: 'instant' });
-    await sleep(800);
-    clickTopComposerTrigger();
-    for (let i = 0; i < 16; i++) {
-      await sleep(250);
-      textbox = findValidGroupComposerDialogTextbox();
-      if (textbox) return textbox;
+    await sleep(600);
+    if (clickTopComposerTrigger()) {
+      textbox = await pollForComposerDialog(16);
+      if (textbox) return { textbox, unpostable: null };
     }
 
-    return null;
+    return { textbox: null, unpostable: detectUnpostableGroup() };
   }
 
   // C1: 精準捕捉剛發佈的貼文網址（排除置頂貼文＋辨識待審核狀態）
@@ -739,16 +887,35 @@
       }
 
       showToast('⏳ 正在開啟社團發文框並填入圖文...', 'info');
-      const textbox = await ensureGroupComposerOpen();
+      const openResult = await ensureGroupComposerOpen();
+      const textbox = openResult?.textbox || null;
+      const unpostable = openResult?.unpostable || null;
       if (!textbox) {
         const afterAnomaly = checkPageForAnomaly();
         if (afterAnomaly) {
           showToast(`🛑 ${afterAnomaly}`, 'error');
           return { ok: false, anomaly: true, error: afterAnomaly };
         }
-        const msg = '找不到社團發文入口（可能未加入、僅限管理員發文或介面載入逾時，已安全略過避免誤發至別人貼文）。';
+        if (unpostable) {
+          showToast(`⏭️ ${unpostable.reasonLabel}：${unpostable.detail}`, 'warn');
+          return {
+            ok: false,
+            skippedUnpostable: true,
+            reasonCode: unpostable.reasonCode,
+            reasonLabel: unpostable.reasonLabel,
+            error: unpostable.detail
+          };
+        }
+        const msg = '找不到社團發文入口（可能介面載入逾時或社團版型特殊，已安全略過避免誤發至別人貼文）。';
         showToast(`❌ ${msg}`, 'error');
-        throw new Error(msg);
+        return {
+          ok: false,
+          skippedUnpostable: false,
+          retryable: true,
+          reasonCode: 'composer_not_found',
+          reasonLabel: '找不到發文入口／逾時',
+          error: msg
+        };
       }
 
       // 防呆 4: 雙重確認輸入框確實位於發文彈窗內

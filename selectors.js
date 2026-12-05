@@ -4,8 +4,8 @@
  */
 (() => {
   const DEFAULT_SELECTORS = {
-    version: '3.3.1',
-    updatedAt: '2026-12-02',
+    version: '3.3.2',
+    updatedAt: '2026-12-03',
     fileInput: [
       'input[type="file"][accept*="image"]',
       'input[type="file"][multiple]',
@@ -14,19 +14,35 @@
     groupComposerTriggers: [
       '留個言吧',
       '建立公開貼文',
+      '建立貼文',
       '在想些什麼',
       '你在想什麼',
+      '寫點什麼',
+      '寫些什麼',
+      '說點什麼',
       '撰寫貼文',
+      '發佈貼文',
       '分享一些想法',
+      '分享你的想法',
+      '開始討論',
+      '展開討論',
       'Write something',
+      "What's on your mind",
       'Create a public post',
+      'Create post',
       'Start a discussion'
     ],
     buySellDiscussionTabs: [
       '展開討論',
+      '開始討論',
+      '建立討論',
       '討論',
+      '討論區',
+      '一般貼文',
       'Start discussion',
-      'Discussion'
+      'Start a discussion',
+      'Discussion',
+      'Discuss'
     ],
     groupDialogTextbox: [
       'div[role="dialog"] div[role="textbox"][contenteditable="true"]'
@@ -145,7 +161,53 @@
       '/events',
       '/media',
       '/files'
-    ]
+    ],
+    groupUnpostableSignals: {
+      notJoinedButtons: [
+        '加入社團',
+        '申請加入社團',
+        'Join group',
+        'Join Group',
+        'Request to join'
+      ],
+      pendingJoinButtons: [
+        '取消申請',
+        '已申請加入',
+        'Cancel request',
+        'Cancel Request'
+      ],
+      adminOnlyKeywords: [
+        '只有管理員可以發文',
+        '僅限管理員發文',
+        '只有管理員和版主可以發佈貼文',
+        '只有管理員可以發佈貼文',
+        '管理員已關閉發文功能',
+        '已停用成員發文',
+        'Only admins can post',
+        'Only admins and moderators can post',
+        'Admins have turned off posting'
+      ],
+      pausedOrUnavailableKeywords: [
+        '此社團已暫停',
+        '社團已暫停',
+        '此社團已封存',
+        '社團已封存',
+        '目前無法查看此內容',
+        '你目前無法查看此內容',
+        '這個頁面無法使用',
+        'This group is paused',
+        'Group is paused',
+        'This group has been archived',
+        "This content isn't available right now",
+        "This page isn't available"
+      ],
+      rulesRequiredKeywords: [
+        '回答問題並同意社團規則',
+        '請先同意社團規則',
+        '同意社團規則才能發文',
+        'Agree to the group rules'
+      ]
+    }
   };
 
   function mergeSelectors(base, override) {
@@ -161,6 +223,12 @@
       merged.marketplaceFieldLabels = {
         ...(base.marketplaceFieldLabels || {}),
         ...(override.marketplaceFieldLabels || {})
+      };
+    }
+    if (base.groupUnpostableSignals || override.groupUnpostableSignals) {
+      merged.groupUnpostableSignals = {
+        ...(base.groupUnpostableSignals || {}),
+        ...(override.groupUnpostableSignals || {})
       };
     }
     return merged;

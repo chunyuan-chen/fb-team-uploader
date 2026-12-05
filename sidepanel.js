@@ -47,6 +47,7 @@
   let propertyLibrary = [];
   let savedGroups = [];
   let groupPostLog = {};
+  let groupIssuesLog = [];
   let dailyStats = { dayKey: '', count: 0 };
   let rotationSettings = RotationCore.sanitizeOptions({});
   let selectedRotationPropIds = new Set(['__current__']);
@@ -916,26 +917,34 @@
     }
 
     const nowMs = Date.now();
+    const issueMap = new Map(
+      (groupIssuesLog || []).map((iss) => [RotationCore.normalizeGroupUrl(iss.groupUrl || iss.normalizedUrl || ''), iss])
+    );
     visible.forEach((g) => {
       const check = RotationCore.canPostToGroup(g.url, groupPostLog, rotationSettings, nowMs);
+      const issue = issueMap.get(RotationCore.normalizeGroupUrl(g.url));
       const item = document.createElement('div');
       item.className = 'group-item';
       item.innerHTML = `
         <label title="${g.url}">
           <input type="checkbox" ${g.checked ? 'checked' : ''} />
-          <span class="group-name-txt">${g.name}</span>
+          <span class="group-name-txt"></span>
         </label>
         <div class="group-meta-right">
+          ${issue ? `<span class="group-issue-tag" title="${(issue.reasonLabel || '異常')}：${(issue.detail || '').replace(/"/g, '&quot;')}">略過</span>` : ''}
           ${!check.allowed ? `<span class="group-cd-tag" title="${check.reason}">冷卻中</span>` : ''}
-          <button type="button" class="group-tag" title="點擊編輯分組標籤">${g.tag || '+標籤'}</button>
+          <button type="button" class="group-tag" title="點擊編輯分組標籤"></button>
           <button type="button" class="icon-btn del-btn" title="刪除社團">${SVG_TRASH}</button>
         </div>
       `;
+      item.querySelector('.group-name-txt').textContent = g.name;
+      item.querySelector('.group-tag').textContent = g.tag || '+標籤';
 
       item.querySelector('input').addEventListener('change', async (e) => {
         g.checked = e.target.checked;
         await chrome.storage.local.set({ savedGroups });
         el('groupSelectedCount').textContent = `${savedGroups.filter((x) => x.checked).length} / ${savedGroups.length} 個`;
+        renderGroupIssues();
       });
 
       item.querySelector('.group-tag').addEventListener('click', async () => {
@@ -956,6 +965,137 @@
     });
     updateRotationEstimateAndWarnings();
   }
+
+  function renderGroupIssues() {
+    const card = el('groupIssuesCard');
+    const listEl = el('groupIssuesList');
+    const countEl = el('groupIssuesCount');
+    if (!card || !listEl || !countEl) return;
+
+    const issues = Array.isArray(groupIssuesLog) ? groupIssuesLog : [];
+    if (issues.length === 0) {
+      card.classList.add('hidden');
+      listEl.innerHTML = '';
+      countEl.textContent = '0 個';
+      return;
+    }
+
+    card.classList.remove('hidden');
+    countEl.textContent = `${issues.length} 個`;
+    listEl.innerHTML = '';
+
+    const groupByNorm = new Map(
+      savedGroups.map((g) => [RotationCore.normalizeGroupUrl(g.url), g])
+    );
+
+    issues.forEach((iss) => {
+      const norm = RotationCore.normalizeGroupUrl(iss.groupUrl || iss.normalizedUrl || '');
+      const matchedGroup = groupByNorm.get(norm);
+      const isCheckedInList = Boolean(matchedGroup && matchedGroup.checked);
+
+      const row = document.createElement('div');
+      row.className = 'issue-item';
+
+      const head = document.createElement('div');
+      head.className = 'issue-head';
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'issue-name';
+      nameSpan.textContent = iss.groupName || 'FB 社團';
+      nameSpan.title = iss.groupName || iss.groupUrl || '';
+      const reasonSpan = document.createElement('span');
+      reasonSpan.className = 'issue-reason-tag';
+      reasonSpan.textContent = iss.reasonLabel || '無法發文';
+      head.appendChild(nameSpan);
+      head.appendChild(reasonSpan);
+
+      const detailEl = document.createElement('div');
+      detailEl.className = 'issue-detail';
+      detailEl.textContent = iss.detail || '輪播時無法發文，已自動略過。';
+
+      const footer = document.createElement('div');
+      footer.className = 'issue-footer';
+      const metaEl = document.createElement('span');
+      metaEl.className = 'issue-meta mono';
+      metaEl.textContent = `${iss.lastSeenStr || ''} · ${iss.count || 1} 次`;
+
+      const actions = document.createElement('div');
+      actions.className = 'issue-actions';
+
+      const openBtn = document.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'issue-btn';
+      openBtn.textContent = '前往社團';
+      openBtn.addEventListener('click', () => {
+        if (iss.groupUrl) chrome.tabs.create({ url: iss.groupUrl });
+      });
+
+      const uncheckBtn = document.createElement('button');
+      uncheckBtn.type = 'button';
+      uncheckBtn.className = 'issue-btn';
+      uncheckBtn.textContent = matchedGroup ? (isCheckedInList ? '取消勾選' : '已取消勾選') : '不在清單';
+      uncheckBtn.disabled = !isCheckedInList;
+      uncheckBtn.addEventListener('click', async () => {
+        if (!matchedGroup) return;
+        matchedGroup.checked = false;
+        await chrome.storage.local.set({ savedGroups });
+        renderGroupList();
+        renderGroupIssues();
+      });
+
+      const dismissBtn = document.createElement('button');
+      dismissBtn.type = 'button';
+      dismissBtn.className = 'icon-btn';
+      dismissBtn.title = '移除此紀錄';
+      dismissBtn.innerHTML = SVG_CLOSE;
+      dismissBtn.addEventListener('click', async () => {
+        groupIssuesLog = groupIssuesLog.filter((x) => x.id !== iss.id);
+        await chrome.storage.local.set({ groupIssuesLog });
+        renderGroupIssues();
+        renderGroupList();
+      });
+
+      actions.appendChild(openBtn);
+      actions.appendChild(uncheckBtn);
+      actions.appendChild(dismissBtn);
+      footer.appendChild(metaEl);
+      footer.appendChild(actions);
+
+      row.appendChild(head);
+      row.appendChild(detailEl);
+      row.appendChild(footer);
+      listEl.appendChild(row);
+    });
+  }
+
+  el('btnUncheckAllIssueGroups')?.addEventListener('click', async () => {
+    const issueUrls = new Set(
+      (groupIssuesLog || []).map((iss) => RotationCore.normalizeGroupUrl(iss.groupUrl || iss.normalizedUrl || ''))
+    );
+    let changed = 0;
+    savedGroups.forEach((g) => {
+      if (g.checked && issueUrls.has(RotationCore.normalizeGroupUrl(g.url))) {
+        g.checked = false;
+        changed += 1;
+      }
+    });
+    if (changed > 0) {
+      await chrome.storage.local.set({ savedGroups });
+      renderGroupList();
+      renderGroupIssues();
+      alert(`已取消勾選 ${changed} 個異常／不可發文社團！`);
+    } else {
+      alert('異常清單中的社團皆已取消勾選。');
+    }
+  });
+
+  el('btnClearGroupIssues')?.addEventListener('click', async () => {
+    if (!groupIssuesLog.length) return;
+    if (!confirm('確定要清空所有略過／異常社團紀錄嗎？')) return;
+    groupIssuesLog = [];
+    await chrome.storage.local.set({ groupIssuesLog: [] });
+    renderGroupIssues();
+    renderGroupList();
+  });
 
   el('groupSearchInput').addEventListener('input', renderGroupList);
 
@@ -1535,7 +1675,7 @@
     if (!confirm('確定要清除雲端同步規則，還原為外掛本機內建規則嗎？')) return;
     await chrome.storage.local.remove(['remoteSelectors', 'remoteSelectorsMeta', 'remoteSelectorsUrl']);
     el('remoteSelectorsUrl').value = DEFAULT_REMOTE_SELECTORS_URL;
-    el('selectorsMetaText').textContent = '目前規則版本：v3.3.1（本機內建）';
+    el('selectorsMetaText').textContent = '目前規則版本：v3.3.2（本機內建）';
     const msgEl = el('selectorsSyncMsg');
     msgEl.classList.remove('hidden', 'error-text');
     msgEl.classList.add('success-text');
@@ -1571,7 +1711,21 @@
       chrome.storage.local.get(['savedGroups']).then((d) => {
         savedGroups = d.savedGroups || [];
         renderGroupList();
+        renderGroupIssues();
       });
+    }
+    if (msg.type === 'GROUP_ISSUES_UPDATED') {
+      if (Array.isArray(msg.issues)) {
+        groupIssuesLog = msg.issues;
+        renderGroupIssues();
+        renderGroupList();
+      } else {
+        chrome.storage.local.get(['groupIssuesLog']).then((d) => {
+          groupIssuesLog = Array.isArray(d.groupIssuesLog) ? d.groupIssuesLog : [];
+          renderGroupIssues();
+          renderGroupList();
+        });
+      }
     }
     if (msg.type === 'MAINT_STATUS') {
       const bar = el('maintControlBar');
@@ -1591,6 +1745,7 @@
       'propertyLibrary',
       'savedGroups',
       'groupPostLog',
+      'groupIssuesLog',
       'dailyStats',
       'rotationSettings',
       'selectedRotationPropIds',
@@ -1647,6 +1802,7 @@
 
     savedGroups = Array.isArray(data.savedGroups) ? data.savedGroups : [];
     groupPostLog = data.groupPostLog || {};
+    groupIssuesLog = Array.isArray(data.groupIssuesLog) ? data.groupIssuesLog : [];
     dailyStats = data.dailyStats || { dayKey: '', count: 0 };
     rotationSettings = RotationCore.sanitizeOptions(data.rotationSettings || {});
     if (Array.isArray(data.selectedRotationPropIds)) {
@@ -1668,6 +1824,7 @@
     syncDraftToUI();
     renderPropertyLibrary();
     renderGroupList();
+    renderGroupIssues();
     renderRecords();
     renderRotationState(RotationCore.buildSlimRotationStateForBroadcast(slimRotationState));
 

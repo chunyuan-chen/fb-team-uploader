@@ -585,6 +585,39 @@
     return null;
   }
 
+  /**
+   * 新增或更新「略過／異常社團紀錄」（依標準化網址去重、累計次數、最新置頂，最多保留 100 筆）
+   */
+  function upsertGroupIssue(existingList = [], entry = {}, nowMs = Date.now(), maxItems = 100) {
+    const list = Array.isArray(existingList) ? existingList.slice() : [];
+    const rawUrl = String(entry.groupUrl || '').trim();
+    const normUrl = normalizeGroupUrl(rawUrl);
+    if (!normUrl) return list;
+
+    const prevIdx = list.findIndex((item) => item && normalizeGroupUrl(item.groupUrl || item.normalizedUrl || '') === normUrl);
+    const prev = prevIdx >= 0 ? list[prevIdx] : null;
+    if (prevIdx >= 0) {
+      list.splice(prevIdx, 1);
+    }
+
+    const lastSeenAt = Number(entry.lastSeenAt) || nowMs;
+    const updated = {
+      id: prev?.id || ('iss_' + lastSeenAt + '_' + Math.random().toString(36).slice(2, 6)),
+      groupUrl: rawUrl || prev?.groupUrl || normUrl,
+      normalizedUrl: normUrl,
+      groupName: String(entry.groupName || prev?.groupName || 'FB 社團').trim(),
+      reasonCode: String(entry.reasonCode || 'other'),
+      reasonLabel: String(entry.reasonLabel || '無法發文 / 略過'),
+      detail: String(entry.detail || ''),
+      count: (Number(prev?.count) || 0) + 1,
+      lastSeenAt,
+      lastSeenStr: entry.lastSeenStr || new Date(lastSeenAt).toLocaleString('zh-TW', { hour12: false })
+    };
+
+    list.unshift(updated);
+    return list.slice(0, Math.max(1, Number(maxItems) || 100));
+  }
+
   const api = {
     SAFETY_PRESETS,
     DEFAULT_ROTATION_OPTIONS,
@@ -606,7 +639,8 @@
     isExactPostUrl,
     findDueAutoDeletePosts,
     findDueAutoBumpPosts,
-    detectAnomalyText
+    detectAnomalyText,
+    upsertGroupIssue
   };
 
   root.RotationCore = api;
