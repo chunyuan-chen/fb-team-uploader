@@ -524,7 +524,7 @@
 
   function isExactPostUrl(url) {
     if (!url) return false;
-    return /\/posts\/|\/permalink\/|multi_permalinks=/.test(String(url));
+    return /\/posts\/|\/permalink\/|multi_permalinks=|\/commerce\/listing\/|\/marketplace\/item\//.test(String(url));
   }
 
   /**

@@ -149,10 +149,10 @@
     "更多選項",
     "More options"
   ],
-  "editPostMenuLabels": ["編輯貼文", "Edit post", "編輯商品資訊"],
-  "deletePostMenuLabels": ["刪除貼文", "Delete post", "移至垃圾桶", "Move to trash"],
-  "confirmDeleteButtonLabels": ["刪除", "Delete", "移至垃圾桶", "Move"],
-  "saveEditButtonLabels": ["儲存", "Save", "完成", "Done"],
+  "editPostMenuLabels": ["編輯貼文", "Edit post", "編輯商品資訊", "編輯商品", "Edit listing"],
+  "deletePostMenuLabels": ["刪除貼文", "Delete post", "刪除商品資訊", "刪除商品", "Delete listing", "移至垃圾桶", "Move to trash"],
+  "confirmDeleteButtonLabels": ["刪除", "Delete", "刪除商品資訊", "Delete listing", "確認", "Confirm", "移至垃圾桶", "Move"],
+  "saveEditButtonLabels": ["儲存", "Save", "更新", "Update", "儲存變更", "Save changes", "完成", "Done"],
   "commentBoxLabels": ["留言", "留個言", "撰寫公開留言", "Write a comment", "Write a public comment"],
   "pendingApprovalKeywords": [
     "您的貼文已送出",

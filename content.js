@@ -1050,6 +1050,7 @@
     if (titleText && titleText.trim().length >= 4) matchHints.push(titleText.trim().slice(0, 14));
     if (roadAddress && roadAddress.trim().length >= 4) matchHints.push(roadAddress.trim().slice(0, 12));
 
+    const linkSelector = 'a[href*="/posts/"], a[href*="/permalink/"], a[href*="multi_permalinks="], a[href*="/commerce/listing/"], a[href*="/marketplace/item/"]';
     const articles = Array.from(document.querySelectorAll('div[role="article"]'));
     for (const art of articles) {
       const artText = art.innerText || '';
@@ -1063,8 +1064,26 @@
       const matched = matchHints.some((hint) => artText.includes(hint));
       if (!matched) continue;
 
-      const link = art.querySelector('a[href*="/posts/"], a[href*="/permalink/"], a[href*="multi_permalinks="]');
+      const link = art.querySelector(linkSelector);
       if (link && link.href && link.href.includes('facebook.com')) {
+        return {
+          postUrl: link.href.split('?')[0],
+          postStatus: 'active',
+          urlUncertain: false
+        };
+      }
+    }
+
+    // 備援掃描：商品拍賣社團的商品卡清單不一定包在 div[role="article"] 內
+    const mainRoot = document.querySelector('div[role="main"]') || document.body;
+    const candidateLinks = Array.from(mainRoot.querySelectorAll(linkSelector));
+    for (const link of candidateLinks) {
+      if (!link.href || !link.href.includes('facebook.com')) continue;
+      if (link.closest('div[role="complementary"], div[role="navigation"]')) continue;
+      const cardText = (link.innerText || link.closest('div')?.innerText || '').trim();
+      if (!cardText) continue;
+      if (pinnedKeywords.some((kw) => cardText.slice(0, 160).includes(kw))) continue;
+      if (matchHints.some((hint) => cardText.includes(hint))) {
         return {
           postUrl: link.href.split('?')[0],
           postStatus: 'active',
@@ -1636,20 +1655,103 @@
     return false;
   }
 
+  function clickDirectActionButton(labels) {
+    const normLabels = (labels || []).map((s) => String(s).trim());
+    const btns = Array.from(document.querySelectorAll('div[role="button"], button, a[role="button"]'));
+    const target = btns.find((btn) => {
+      if (isInsideAriaHidden(btn, document.body)) return false;
+      const rect = btn.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return false;
+      const aria = (btn.getAttribute('aria-label') || '').trim();
+      const txt = (btn.innerText || '').trim();
+      return normLabels.includes(aria) || normLabels.includes(txt);
+    });
+    if (target) {
+      target.scrollIntoView({ behavior: 'instant', block: 'center' });
+      target.click();
+      return true;
+    }
+    return false;
+  }
+
   async function handleEditPost(payload) {
     const anomaly = checkPageForAnomaly();
     if (anomaly) return { ok: false, anomaly: true, error: anomaly };
 
     showToast('⏳ 正在開啟貼文編輯視窗...', 'info');
-    await openPostActionMenu();
-
-    const clickedEdit = clickMenuItemByLabels(SELECTORS().editPostMenuLabels);
-    if (!clickedEdit) {
-      throw new Error('此社團不允許編輯已發佈的貼文（選單中無「編輯貼文」）');
+    let clickedEdit = false;
+    try {
+      await openPostActionMenu();
+      clickedEdit = clickMenuItemByLabels(SELECTORS().editPostMenuLabels);
+    } catch {
+      clickedEdit = false;
     }
-    await sleep(1200);
+    if (!clickedEdit) {
+      clickedEdit = clickDirectActionButton(SELECTORS().editPostMenuLabels);
+    }
+    if (!clickedEdit) {
+      throw new Error('此社團不允許編輯已發佈的貼文（選單中無「編輯貼文／編輯商品資訊」）');
+    }
 
-    const textbox = document.querySelector(SELECTORS().groupDialogTextbox[0]) || document.querySelector(SELECTORS().groupDialogTextbox[1]);
+    // 輪詢等待編輯視窗開啟：同時支援「商品拍賣多欄位表單」與「一般貼文文字框」
+    let buySellDialog = null;
+    let textbox = null;
+    for (let i = 0; i < 12; i++) {
+      await sleep(250);
+      buySellDialog = findActiveBuySellFormDialog();
+      if (buySellDialog) break;
+      textbox = findValidGroupComposerDialogTextbox()
+        || document.querySelector(SELECTORS().groupDialogTextbox[0])
+        || document.querySelector(SELECTORS().groupDialogTextbox[1]);
+      if (textbox) break;
+    }
+
+    // 分支 A：商品拍賣「編輯商品資訊」多欄位表單（同步改「價格」欄位＋「說明」文案）
+    if (buySellDialog) {
+      let updatedAny = false;
+
+      const newPriceYuan = payload.newPriceWan && Number(payload.newPriceWan) > 0
+        ? String(Math.round(Number(payload.newPriceWan) * 10000))
+        : (payload.newPrice ? String(payload.newPrice).replace(/[^\d]/g, '') : '');
+
+      if (newPriceYuan) {
+        const priceEl = findMarketplaceInputByLabels(SELECTORS().marketplaceFieldLabels.price, buySellDialog);
+        if (priceEl) {
+          setReactInputValue(priceEl, newPriceYuan);
+          updatedAny = true;
+          await sleep(250);
+        }
+      }
+
+      const descEl = await ensureMoreDetailsExpanded(buySellDialog);
+      if (descEl) {
+        const currentDesc = descEl.value || '';
+        let nextDesc = payload.newFullText || '';
+        if (!nextDesc && payload.oldPrice && payload.newPrice && currentDesc.includes(payload.oldPrice)) {
+          nextDesc = currentDesc.split(payload.oldPrice).join(payload.newPrice);
+        }
+        if (nextDesc && nextDesc !== currentDesc) {
+          setReactInputValue(descEl, nextDesc);
+          updatedAny = true;
+          await sleep(250);
+        }
+      }
+
+      if (!updatedAny) {
+        throw new Error('商品拍賣編輯表單中沒有找到可更新的價格或說明欄位');
+      }
+
+      const saveBtn = findDialogActionButton(buySellDialog, SELECTORS().saveEditButtonLabels, true);
+      if (!saveBtn) {
+        throw new Error('找不到「儲存／更新」按鈕，請手動按下儲存');
+      }
+      saveBtn.click();
+      await sleep(1800);
+      showToast('✅ 已更新商品拍賣價格與說明！', 'success');
+      return { ok: true };
+    }
+
+    // 分支 B：一般社團貼文編輯文字框
     if (!textbox) {
       throw new Error('找不到編輯貼文文字框');
     }
@@ -1670,6 +1772,7 @@
     const dialogRoot = textbox.closest('div[role="dialog"]') || document;
     const buttons = Array.from(dialogRoot.querySelectorAll('div[role="button"], button'));
     const saveBtn = buttons.find((btn) => {
+      if (isInsideAriaHidden(btn, dialogRoot)) return false;
       const label = (btn.getAttribute('aria-label') || btn.innerText || '').trim();
       return SELECTORS().saveEditButtonLabels.includes(label) && btn.getAttribute('aria-disabled') !== 'true';
     });
@@ -1730,17 +1833,28 @@
     const anomaly = checkPageForAnomaly();
     if (anomaly) return { ok: false, anomaly: true, error: anomaly };
 
-    showToast('⏳ 正在刪除社團貼文...', 'info');
-    await openPostActionMenu();
-
-    const clickedDel = clickMenuItemByLabels(SELECTORS().deletePostMenuLabels);
-    if (!clickedDel) {
-      throw new Error('找不到「刪除貼文」選項');
+    showToast('⏳ 正在刪除社團貼文／商品資訊...', 'info');
+    let clickedDel = false;
+    try {
+      await openPostActionMenu();
+      clickedDel = clickMenuItemByLabels(SELECTORS().deletePostMenuLabels);
+    } catch {
+      clickedDel = false;
     }
-    await sleep(800);
+    if (!clickedDel) {
+      clickedDel = clickDirectActionButton(SELECTORS().deletePostMenuLabels);
+    }
+    if (!clickedDel) {
+      throw new Error('找不到「刪除貼文／刪除商品資訊」選項');
+    }
+    await sleep(900);
 
     const dialogBtns = Array.from(document.querySelectorAll('div[role="dialog"] div[role="button"], div[role="dialog"] button'));
     const confirmBtn = dialogBtns.find((btn) => {
+      if (isInsideAriaHidden(btn, document.body)) return false;
+      const rect = btn.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return false;
+      if (btn.getAttribute('aria-disabled') === 'true' || btn.disabled) return false;
       const label = (btn.getAttribute('aria-label') || btn.innerText || '').trim();
       return SELECTORS().confirmDeleteButtonLabels.includes(label);
     });
@@ -1748,7 +1862,7 @@
       confirmBtn.click();
       await sleep(1600);
     }
-    showToast('🗑️ 已刪除此篇社團貼文！', 'success');
+    showToast('🗑️ 已刪除此篇社團貼文／商品資訊！', 'success');
     return { ok: true };
   }
 

@@ -311,7 +311,12 @@ assert(Array.isArray(defaultSel.buySellTypePickerKeywords) && defaultSel.buySell
 assert(Array.isArray(defaultSel.buySellItemTypeLabels) && defaultSel.buySellItemTypeLabels.includes('出售商品'), 'buySellItemTypeLabels 應包含 出售商品');
 assert(Array.isArray(defaultSel.buySellNextButtonLabels) && defaultSel.buySellNextButtonLabels.includes('繼續'), 'buySellNextButtonLabels 應包含 繼續');
 assert(Array.isArray(defaultSel.groupPostButtonLabels) && defaultSel.groupPostButtonLabels.includes('Publish'), 'groupPostButtonLabels 應包含 Publish');
+assert(Array.isArray(defaultSel.deletePostMenuLabels) && defaultSel.deletePostMenuLabels.includes('刪除商品資訊'), 'deletePostMenuLabels 應包含 刪除商品資訊');
+assert(Array.isArray(defaultSel.saveEditButtonLabels) && defaultSel.saveEditButtonLabels.includes('更新'), 'saveEditButtonLabels 應包含 更新');
 assertEqual(defaultSel.marketplaceDropdowns?.conditionDefaultOption?.[0], '全新', 'conditionDefaultOption 首選應為 全新');
+assertEqual(RotationCore.isExactPostUrl('https://www.facebook.com/commerce/listing/1234567890/'), true, 'isExactPostUrl 應支援 /commerce/listing/ 商品拍賣網址');
+assertEqual(RotationCore.isExactPostUrl('https://www.facebook.com/marketplace/item/9876543210/'), true, 'isExactPostUrl 應支援 /marketplace/item/ 網址');
+assertEqual(RotationCore.isExactPostUrl('https://www.facebook.com/groups/525house/'), false, '社團首頁網址不應被視為單篇精準網址');
 
 const selJsonRaw = globalThis.readTextFile('fb-team-uploader/selectors.json');
 if (selJsonRaw) {
@@ -323,7 +328,11 @@ if (selJsonRaw) {
     'buySellTypePickerKeywords',
     'buySellItemTypeLabels',
     'buySellNextButtonLabels',
-    'groupPostButtonLabels'
+    'groupPostButtonLabels',
+    'editPostMenuLabels',
+    'deletePostMenuLabels',
+    'confirmDeleteButtonLabels',
+    'saveEditButtonLabels'
   ].forEach((key) => {
     assertEqual(
       JSON.stringify(jsonSel[key]),
