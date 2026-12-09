@@ -762,7 +762,11 @@
 
     const res = await chrome.tabs.sendMessage(tab.id, { action: 'FILL_GROUP_POST', payload: sendPayload });
     if (res?.ok) {
-      showUploadLog(`社團圖文填入完成（${res.imgCount ?? 0} 張照片），請確認後按下「發佈」。`);
+      if (res.buySellListing) {
+        showUploadLog(`商品拍賣表單填入完成（${(res.filled || []).join('、')}＋${res.imgCount ?? 0} 張照片），請確認後按「繼續」→「發佈」。`);
+      } else {
+        showUploadLog(`社團圖文填入完成（${res.imgCount ?? 0} 張照片），請確認後按下「發佈」。`);
+      }
       chrome.runtime.sendMessage({
         type: 'RECORD_PUBLISHED_ITEM',
         record: {
@@ -1675,7 +1679,7 @@
     if (!confirm('確定要清除雲端同步規則，還原為外掛本機內建規則嗎？')) return;
     await chrome.storage.local.remove(['remoteSelectors', 'remoteSelectorsMeta', 'remoteSelectorsUrl']);
     el('remoteSelectorsUrl').value = DEFAULT_REMOTE_SELECTORS_URL;
-    el('selectorsMetaText').textContent = '目前規則版本：v3.3.2（本機內建）';
+    el('selectorsMetaText').textContent = '目前規則版本：v3.3.3（本機內建）';
     const msgEl = el('selectorsSyncMsg');
     msgEl.classList.remove('hidden', 'error-text');
     msgEl.classList.add('success-text');
