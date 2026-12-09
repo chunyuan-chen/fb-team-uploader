@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "團隊 FB 一鍵上架助手",
-  "version": "3.3.2",
+  "version": "3.3.3",
   "description": "選取本機物件資料夾，一鍵上架 FB Marketplace 與多物件安全輪播社團；支援一鍵掃描已加入社團、7天自動刪舊文、發佈紀錄追蹤、批量改價、降價頂文與遠端規則更新。",
   "permissions": [
     "sidePanel",

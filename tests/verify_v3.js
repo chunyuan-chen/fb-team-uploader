@@ -22,6 +22,9 @@ function assertEqual(actual, expected, msg) {
 if (typeof print === 'undefined') {
   globalThis.print = console.log;
 }
+if (typeof window === 'undefined') {
+  globalThis.window = globalThis;
+}
 if (typeof load === 'undefined') {
   const fs = require('fs');
   const path = require('path');
@@ -31,12 +34,24 @@ if (typeof load === 'undefined') {
     const full = path.resolve(__dirname, '..', clean);
     vm.runInThisContext(fs.readFileSync(full, 'utf8'), { filename: full });
   };
+  globalThis.readTextFile = (p) => {
+    const clean = p.replace(/^fb-team-uploader\//, '');
+    const full = path.resolve(__dirname, '..', clean);
+    return fs.readFileSync(full, 'utf8');
+  };
+} else if (typeof readTextFile === 'undefined') {
+  globalThis.readTextFile = (p) => {
+    if (typeof readFile === 'function') return readFile(p);
+    if (typeof read === 'function') return read(p);
+    return null;
+  };
 }
 
 // 載入純邏輯模組
 load('fb-team-uploader/xls_parser.js');
 load('fb-team-uploader/rotation_core.js');
 load('fb-team-uploader/media_store.js');
+load('fb-team-uploader/selectors.js');
 
 // --- Test 1: XlsParser ---
 assertEqual(
@@ -287,5 +302,40 @@ issues = RotationCore.upsertGroupIssue(issues, {
 assertEqual(issues.length, 2, '同網址社團應去重不重複新增');
 assertEqual(issues[0].groupName, '社團A', '重複發生後應移至最上方');
 assertEqual(issues[0].count, 2, '重複發生次數應累加為 2');
+
+// --- Test 12: selectors.json 與 selectors.js 商品拍賣規則一致性驗證 ---
+const defaultSel = globalThis.FB_DEFAULT_SELECTORS;
+assert(defaultSel && typeof defaultSel === 'object', 'FB_DEFAULT_SELECTORS 應成功載入');
+assert(Array.isArray(defaultSel.buySellComposerTriggers) && defaultSel.buySellComposerTriggers.includes('商品拍賣'), 'buySellComposerTriggers 應包含 商品拍賣');
+assert(Array.isArray(defaultSel.buySellTypePickerKeywords) && defaultSel.buySellTypePickerKeywords.includes('選擇商品類型'), 'buySellTypePickerKeywords 應包含 選擇商品類型');
+assert(Array.isArray(defaultSel.buySellItemTypeLabels) && defaultSel.buySellItemTypeLabels.includes('出售商品'), 'buySellItemTypeLabels 應包含 出售商品');
+assert(Array.isArray(defaultSel.buySellNextButtonLabels) && defaultSel.buySellNextButtonLabels.includes('繼續'), 'buySellNextButtonLabels 應包含 繼續');
+assert(Array.isArray(defaultSel.groupPostButtonLabels) && defaultSel.groupPostButtonLabels.includes('Publish'), 'groupPostButtonLabels 應包含 Publish');
+assertEqual(defaultSel.marketplaceDropdowns?.conditionDefaultOption?.[0], '全新', 'conditionDefaultOption 首選應為 全新');
+
+const selJsonRaw = globalThis.readTextFile('fb-team-uploader/selectors.json');
+if (selJsonRaw) {
+  const jsonSel = JSON.parse(selJsonRaw);
+  assertEqual(jsonSel.version, defaultSel.version, 'selectors.json 與 selectors.js 版本應一致');
+  assertEqual(jsonSel.updatedAt, defaultSel.updatedAt, 'selectors.json 與 selectors.js 更新日期應一致');
+  [
+    'buySellComposerTriggers',
+    'buySellTypePickerKeywords',
+    'buySellItemTypeLabels',
+    'buySellNextButtonLabels',
+    'groupPostButtonLabels'
+  ].forEach((key) => {
+    assertEqual(
+      JSON.stringify(jsonSel[key]),
+      JSON.stringify(defaultSel[key]),
+      `selectors.json.${key} 應與 selectors.js 完全同步`
+    );
+  });
+  assertEqual(
+    JSON.stringify(jsonSel.marketplaceDropdowns),
+    JSON.stringify(defaultSel.marketplaceDropdowns),
+    'selectors.json.marketplaceDropdowns 應與 selectors.js 完全同步'
+  );
+}
 
 print('ALL_JS_UNIT_TESTS_PASSED');

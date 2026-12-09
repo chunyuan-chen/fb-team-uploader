@@ -166,9 +166,32 @@
     return true;
   }
 
+  function isInsideAriaHidden(el, stopRoot = document.body) {
+    let cur = el;
+    while (cur && cur !== stopRoot) {
+      if (cur.getAttribute && cur.getAttribute('aria-hidden') === 'true') {
+        return true;
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  function isVisibleInDialogViewport(el, dialog) {
+    if (!el || !dialog) return false;
+    if (isInsideAriaHidden(el, dialog)) return false;
+    const dRect = dialog.getBoundingClientRect();
+    if (dRect.width === 0 || dRect.height === 0) return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return false;
+    return rect.right > dRect.left + 5 && rect.left < dRect.right - 5;
+  }
+
   function findFileInput(root = document) {
     for (const sel of SELECTORS().fileInput) {
-      const inputs = Array.from(root.querySelectorAll(sel));
+      const inputs = Array.from(root.querySelectorAll(sel)).filter(
+        (inp) => root === document || !isInsideAriaHidden(inp, root)
+      );
       if (inputs.length > 0) return inputs[inputs.length - 1];
     }
     return null;
@@ -182,6 +205,7 @@
     const photoLabels = SELECTORS().composerPhotoButtonLabels || ['相片／影片', '相片/影片', 'Photo/video'];
     const btns = Array.from(root.querySelectorAll('div[role="button"], button'));
     const photoBtn = btns.find((btn) => {
+      if (root !== document && isInsideAriaHidden(btn, root)) return false;
       const rect = btn.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) return false;
       const aria = (btn.getAttribute('aria-label') || '').trim();
@@ -296,20 +320,38 @@
     return { uploaded: ordered.length };
   }
 
-  function findMarketplaceInputByLabels(labelKeywords) {
-    const labels = Array.from(document.querySelectorAll('label'));
+  function findMarketplaceInputByLabels(labelKeywords, root = document) {
+    const normalizeLabelText = (s) => String(s || '').replace(/\u00a0/g, ' ').trim();
+    const isExcluded = (el) => root !== document && isInsideAriaHidden(el, root);
+    const labels = Array.from(root.querySelectorAll('label')).filter((l) => !isExcluded(l));
+
+    // Pass 1: exact match on descendant span text or normalized label text
     for (const label of labels) {
-      const text = (label.innerText || label.getAttribute('aria-label') || '').trim();
-      if (labelKeywords.some((kw) => text === kw || text.startsWith(kw))) {
-        const field = label.querySelector('input:not([type="file"]):not([type="hidden"]), textarea');
-        if (field) return field;
+      const field = label.querySelector('input:not([type="file"]):not([type="hidden"]), textarea');
+      if (!field || isExcluded(field)) continue;
+      const text = normalizeLabelText(label.innerText || label.getAttribute('aria-label'));
+      const spanTexts = Array.from(label.querySelectorAll('span')).map((sp) => normalizeLabelText(sp.innerText));
+      if (labelKeywords.some((kw) => text === kw || spanTexts.includes(kw))) {
+        return field;
       }
     }
 
-    const fields = Array.from(document.querySelectorAll('input:not([type="file"]):not([type="hidden"]), textarea'));
+    // Pass 2: startsWith match on normalized label text
+    for (const label of labels) {
+      const field = label.querySelector('input:not([type="file"]):not([type="hidden"]), textarea');
+      if (!field || isExcluded(field)) continue;
+      const text = normalizeLabelText(label.innerText || label.getAttribute('aria-label'));
+      if (labelKeywords.some((kw) => text.startsWith(kw))) {
+        return field;
+      }
+    }
+
+    // Pass 3: fallback by aria-label / placeholder
+    const fields = Array.from(root.querySelectorAll('input:not([type="file"]):not([type="hidden"]), textarea'));
     for (const field of fields) {
-      const aria = (field.getAttribute('aria-label') || '').trim();
-      const ph = (field.getAttribute('placeholder') || '').trim();
+      if (isExcluded(field)) continue;
+      const aria = normalizeLabelText(field.getAttribute('aria-label'));
+      const ph = normalizeLabelText(field.getAttribute('placeholder'));
       if (labelKeywords.some((kw) => aria === kw || aria.includes(kw) || ph.includes(kw))) {
         return field;
       }
@@ -317,58 +359,120 @@
     return null;
   }
 
-  async function selectDropdownOption(labelKeywords, optionKeywords) {
-    const triggers = Array.from(document.querySelectorAll('label[role="combobox"], div[role="combobox"], label, div[role="button"]'));
-    const target = triggers.find((el) => {
-      const txt = (el.getAttribute('aria-label') || el.innerText || '').trim();
+  async function selectDropdownOption(labelKeywords, optionKeywords, root = document) {
+    const normalizeTxt = (s) => String(s || '').replace(/\u00a0/g, ' ').trim();
+    const isTriggerMatch = (el) => {
+      if (root !== document && isInsideAriaHidden(el, root)) return false;
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return false;
+      const txt = normalizeTxt(el.getAttribute('aria-label') || el.innerText);
       if (!txt || txt.length > 40) return false;
       return labelKeywords.some((kw) => txt === kw || txt.startsWith(kw));
-    });
+    };
+
+    const primaryTriggers = Array.from(root.querySelectorAll('label[role="combobox"], div[role="combobox"]'));
+    let target = primaryTriggers.find(isTriggerMatch);
+    if (!target) {
+      const fallbackTriggers = Array.from(root.querySelectorAll('label, div[role="button"]'));
+      target = fallbackTriggers.find(isTriggerMatch);
+    }
     if (!target) return false;
 
-    const currentTxt = (target.innerText || '').trim();
+    const currentTxt = normalizeTxt(target.innerText);
     if (optionKeywords.some((opt) => currentTxt.includes(opt))) {
       return true;
     }
 
     target.scrollIntoView({ behavior: 'instant', block: 'center' });
     target.click();
-    await sleep(600);
 
-    const options = Array.from(document.querySelectorAll('div[role="option"], div[role="menuitem"], div[role="menuitemradio"], span'));
-    const match = options.find((opt) => {
-      const rect = opt.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) return false;
-      const txt = (opt.innerText || '').trim();
-      return optionKeywords.includes(txt);
-    });
+    const isEligibleOptionNode = (node) => {
+      if (!node || target.contains(node)) return false;
+      if (isInsideAriaHidden(node, document.body)) return false;
+      const rect = node.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    };
 
-    if (match) {
-      match.click();
-      await sleep(500);
-      return true;
+    const pickByPriority = (candidates) => {
+      for (const kw of optionKeywords) {
+        const kwNorm = normalizeTxt(kw).toLowerCase();
+        const hit = candidates.find((node) => {
+          const raw = normalizeTxt(node.innerText || node.getAttribute('aria-label'));
+          if (!raw) return false;
+          if (raw.toLowerCase() === kwNorm) return true;
+          const lines = raw.split('\n').map((l) => l.trim().toLowerCase()).filter(Boolean);
+          return lines.includes(kwNorm);
+        });
+        if (hit) return hit;
+      }
+      return null;
+    };
+
+    for (let i = 0; i < 5; i++) {
+      await sleep(300);
+      const roleOpts = Array.from(
+        document.querySelectorAll('div[role="option"], li[role="option"], div[role="menuitem"], div[role="menuitemradio"]')
+      ).filter(isEligibleOptionNode);
+      let match = pickByPriority(roleOpts);
+
+      if (!match) {
+        const portalSpans = Array.from(
+          document.querySelectorAll('div[role="listbox"] span, ul[role="listbox"] span, div[role="menu"] span')
+        ).filter(isEligibleOptionNode);
+        match = pickByPriority(portalSpans);
+      }
+
+      if (!match) {
+        const docSpans = Array.from(document.querySelectorAll('span')).filter(isEligibleOptionNode);
+        match = pickByPriority(docSpans);
+      }
+
+      if (match) {
+        const clickEl = match.closest('[role="option"], [role="menuitem"], [role="menuitemradio"], [role="button"]') || match;
+        clickEl.click();
+        await sleep(500);
+        return true;
+      }
     }
     return false;
   }
 
-  async function ensureMoreDetailsExpanded() {
-    let descEl = findMarketplaceInputByLabels(SELECTORS().marketplaceFieldLabels.description);
-    if (descEl) return descEl;
+  async function ensureMoreDetailsExpanded(root = document) {
+    const isExcluded = (el) => root !== document && isInsideAriaHidden(el, root);
+    let descEl = findMarketplaceInputByLabels(SELECTORS().marketplaceFieldLabels.description, root);
+    if (descEl) {
+      const rect = descEl.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) return descEl;
+    }
 
-    const buttons = Array.from(document.querySelectorAll('div[role="button"], span'));
+    const buttons = Array.from(root.querySelectorAll('div[role="button"], span'));
     const moreBtn = buttons.find((el) => {
+      if (isExcluded(el)) return false;
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return false;
       const txt = (el.innerText || '').trim();
       return SELECTORS().moreDetailsLabels.some((kw) => txt === kw || txt.startsWith(kw));
     });
     if (moreBtn) {
-      moreBtn.scrollIntoView({ behavior: 'instant', block: 'center' });
-      moreBtn.click();
-      await sleep(600);
+      const clickBtn = moreBtn.closest('div[role="button"], button') || moreBtn;
+      if (clickBtn.getAttribute('aria-expanded') !== 'true') {
+        clickBtn.scrollIntoView({ behavior: 'instant', block: 'center' });
+        clickBtn.click();
+        await sleep(600);
+      }
     }
 
-    descEl = findMarketplaceInputByLabels(SELECTORS().marketplaceFieldLabels.description);
+    descEl = findMarketplaceInputByLabels(SELECTORS().marketplaceFieldLabels.description, root);
     if (!descEl) {
-      const textareas = Array.from(document.querySelectorAll('textarea'));
+      const textareas = Array.from(root.querySelectorAll('textarea')).filter((ta) => {
+        if (isExcluded(ta)) return false;
+        const rect = ta.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) return false;
+        const lbl = ta.closest('label');
+        const lblTxt = (lbl?.innerText || ta.getAttribute('aria-label') || '').toLowerCase();
+        if (lblTxt.includes('標籤') || lblTxt.includes('tag')) return false;
+        return true;
+      });
       if (textareas.length > 0) descEl = textareas[0];
     }
     return descEl;
@@ -387,18 +491,22 @@
 
   async function fillLocationAndSelectSuggestion(locEl, locationText) {
     setReactInputValue(locEl, locationText, false);
-    await sleep(1100);
+    await sleep(500);
 
-    for (const sel of SELECTORS().locationDropdownOptions) {
-      const opts = Array.from(document.querySelectorAll(sel)).filter((o) => {
-        const rect = o.getBoundingClientRect();
-        return rect.width > 0 && rect.height > 0 && (o.innerText || '').trim().length > 0;
-      });
-      if (opts.length > 0) {
-        opts[0].click();
-        await sleep(300);
-        return true;
+    for (let i = 0; i < 8; i++) {
+      for (const sel of SELECTORS().locationDropdownOptions) {
+        const opts = Array.from(document.querySelectorAll(sel)).filter((o) => {
+          if (isInsideAriaHidden(o, document.body)) return false;
+          const rect = o.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0 && (o.innerText || '').trim().length > 0;
+        });
+        if (opts.length > 0) {
+          opts[0].click();
+          await sleep(300);
+          return true;
+        }
       }
+      await sleep(300);
     }
     locEl.dispatchEvent(new Event('blur', { bubbles: true }));
     return false;
@@ -648,12 +756,123 @@
     return null;
   }
 
-  // A6 + 防呆 2: 只鎖定社團頂部發文入口（支援買賣型社團切換「展開討論」與不可發文偵測），絕不誤點別人貼文內文字
+  // 偵測目前是否已開啟「出售商品」多欄位填寫表單（非 aria-hidden 隱藏頁）
+  function findActiveBuySellFormDialog() {
+    const dialogs = Array.from(document.querySelectorAll('div[role="dialog"]'));
+    for (const dialog of dialogs) {
+      if (dialog.closest('div[role="article"]')) continue;
+      const dRect = dialog.getBoundingClientRect();
+      if (dRect.width === 0 || dRect.height === 0) continue;
+      const titleEl = findMarketplaceInputByLabels(SELECTORS().marketplaceFieldLabels.title, dialog);
+      const priceEl = findMarketplaceInputByLabels(SELECTORS().marketplaceFieldLabels.price, dialog);
+      if (titleEl && priceEl && isVisibleInDialogViewport(titleEl, dialog) && isVisibleInDialogViewport(priceEl, dialog)) {
+        return dialog;
+      }
+    }
+    return null;
+  }
+
+  // 偵測「上架新商品／選擇商品類型」彈窗，精準鎖定「出售商品」卡片按鈕（絕不誤點出售車輛／出售或出租房屋）
+  function findBuySellTypePickerDialog() {
+    const pickerKeywords = (
+      SELECTORS().buySellTypePickerKeywords || ['選擇商品類型', '上架新商品', 'Choose listing type', 'Create new listing']
+    ).map((s) => String(s).toLowerCase());
+    const itemTypeLabels = (
+      SELECTORS().buySellItemTypeLabels || ['出售商品', '待售商品', 'Item for sale', 'Item for Sale']
+    ).map((s) => String(s).toLowerCase());
+
+    const dialogs = Array.from(document.querySelectorAll('div[role="dialog"]'));
+    for (const dialog of dialogs) {
+      if (dialog.closest('div[role="article"]')) continue;
+      const dRect = dialog.getBoundingClientRect();
+      if (dRect.width === 0 || dRect.height === 0) continue;
+
+      const visibleHeaders = Array.from(dialog.querySelectorAll('h1, h2, h3, span'))
+        .filter((el) => isVisibleInDialogViewport(el, dialog))
+        .map((el) => (el.innerText || '').trim().toLowerCase())
+        .filter(Boolean);
+      const hasPickerKeyword = pickerKeywords.some((kw) => visibleHeaders.some((t) => t.includes(kw)));
+      if (!hasPickerKeyword) continue;
+
+      const buttons = Array.from(dialog.querySelectorAll('div[role="button"], button'));
+      for (const btn of buttons) {
+        if (!isVisibleInDialogViewport(btn, dialog)) continue;
+        const lines = (btn.innerText || '').split('\n').map((s) => s.trim().toLowerCase()).filter(Boolean);
+        const spanMatches = Array.from(btn.querySelectorAll('span')).some((sp) => {
+          const st = (sp.innerText || '').trim().toLowerCase();
+          return st && itemTypeLabels.includes(st);
+        });
+        const firstLineMatch = lines.length > 0 && itemTypeLabels.includes(lines[0]);
+        if (spanMatches || firstLineMatch) {
+          return { dialog, itemBtn: btn };
+        }
+      }
+    }
+    return null;
+  }
+
+  function findAnyBuySellDialog() {
+    const formDlg = findActiveBuySellFormDialog();
+    if (formDlg) return formDlg;
+    const picker = findBuySellTypePickerDialog();
+    if (picker?.dialog) return picker.dialog;
+
+    const dialogs = Array.from(document.querySelectorAll('div[role="dialog"]'));
+    for (const dialog of dialogs) {
+      if (dialog.closest('div[role="article"]')) continue;
+      const dRect = dialog.getBoundingClientRect();
+      if (dRect.width === 0 || dRect.height === 0) continue;
+      const aria = (dialog.getAttribute('aria-label') || '').trim();
+      if (/出售商品|上架新商品|Item for sale|Sell something|Create new listing/i.test(aria)) {
+        return dialog;
+      }
+    }
+    return null;
+  }
+
+  function findDialogActionButton(dialog, labels, requireEnabled = true) {
+    if (!dialog || !Array.isArray(labels)) return null;
+    const normLabels = labels.map((s) => String(s).trim().toLowerCase());
+    const buttons = Array.from(dialog.querySelectorAll('div[role="button"], button'));
+    for (const btn of buttons) {
+      if (!isVisibleInDialogViewport(btn, dialog)) continue;
+      const aria = (btn.getAttribute('aria-label') || '').trim().toLowerCase();
+      const txt = (btn.innerText || '').trim().toLowerCase();
+      if (!normLabels.includes(aria) && !normLabels.includes(txt)) continue;
+      if (requireEnabled && (btn.getAttribute('aria-disabled') === 'true' || btn.disabled)) {
+        continue;
+      }
+      return btn;
+    }
+    return null;
+  }
+
+  async function openBuySellFormFromOpenDialog(maxWaitMs = 6000) {
+    const existing = findActiveBuySellFormDialog();
+    if (existing) return existing;
+
+    const picker = findBuySellTypePickerDialog();
+    if (!picker) return null;
+
+    picker.itemBtn.click();
+    const rounds = Math.ceil(maxWaitMs / 250);
+    for (let i = 0; i < rounds; i++) {
+      await sleep(250);
+      const formDialog = findActiveBuySellFormDialog();
+      if (formDialog) return formDialog;
+    }
+    return null;
+  }
+
+  // A6 + 防呆 2: 只鎖定社團頂部發文入口（支援一般討論、買賣型切換討論、以及純「商品拍賣 → 出售商品」社團），絕不誤點別人貼文內文字
   async function ensureGroupComposerOpen() {
     await waitForGroupMainReady(6000);
 
     let textbox = findValidGroupComposerDialogTextbox();
-    if (textbox) return { textbox, unpostable: null };
+    if (textbox) return { mode: 'discussion', textbox, buySellDialog: null, unpostable: null };
+
+    let buySellDialog = await openBuySellFormFromOpenDialog(5000);
+    if (buySellDialog) return { mode: 'buy_sell', textbox: null, buySellDialog, unpostable: null };
 
     window.scrollTo({ top: 0, behavior: 'instant' });
     await sleep(300);
@@ -663,6 +882,9 @@
     );
     const isInsideExcludedTriggerZone = (el) => Boolean(
       el.closest('div[role="article"], div[role="complementary"], div[role="navigation"]')
+    );
+    const isInsideBuySellExcludedZone = (el) => Boolean(
+      el.closest('div[role="article"], div[role="complementary"], div[role="navigation"], [role="tab"]')
     );
     const getMainRoot = () => document.querySelector('div[role="main"]') || document.body;
 
@@ -708,6 +930,30 @@
       return false;
     };
 
+    const clickBuySellComposerTrigger = () => {
+      const mainRoot = getMainRoot();
+      const triggers = (SELECTORS().buySellComposerTriggers || ['商品拍賣', 'Sell something']).map((s) => String(s).toLowerCase());
+      const maxTop = Math.max(1500, window.innerHeight * 1.8);
+      const candidates = Array.from(mainRoot.querySelectorAll('div[role="button"], a[role="button"], span'));
+      for (const el of candidates) {
+        if (isInsideBuySellExcludedZone(el)) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) continue;
+        if (rect.top < 0 || rect.top > maxTop) continue;
+        const txt = (el.innerText || el.getAttribute('aria-label') || '').trim();
+        if (!txt || txt.length > 30) continue;
+        if (txt === '商品買賣') continue;
+        const lower = txt.toLowerCase();
+        if (triggers.some((kw) => kw && lower.includes(kw))) {
+          const btn = el.closest('div[role="button"], a[role="button"]') || el;
+          if (btn.closest('[role="tab"]')) continue;
+          btn.click();
+          return true;
+        }
+      }
+      return false;
+    };
+
     const pollForComposerDialog = async (rounds = 24) => {
       for (let i = 0; i < rounds; i++) {
         await sleep(250);
@@ -717,46 +963,74 @@
       return null;
     };
 
-    // 1. 直接嘗試點擊頂部發文入口
+    // 1. 直接嘗試點擊頂部一般貼文入口
     if (clickTopComposerTrigger()) {
       textbox = await pollForComposerDialog(24);
-      if (textbox) return { textbox, unpostable: null };
+      if (textbox) return { mode: 'discussion', textbox, buySellDialog: null, unpostable: null };
     }
 
     // 2. 若找不到入口，先檢查是否為「不可發文社團」，命中即刻略過不空等
     const earlyUnpostable = detectUnpostableGroup();
     if (earlyUnpostable) {
-      return { textbox: null, unpostable: earlyUnpostable };
+      return { mode: null, textbox: null, buySellDialog: null, unpostable: earlyUnpostable };
     }
 
     // 3. 嘗試切換買賣型社團「展開討論 / 討論」分頁
     if (clickBuySellDiscussionTab()) {
       await sleep(1400);
       textbox = findValidGroupComposerDialogTextbox();
-      if (textbox) return { textbox, unpostable: null };
+      if (textbox) return { mode: 'discussion', textbox, buySellDialog: null, unpostable: null };
       if (clickTopComposerTrigger()) {
         textbox = await pollForComposerDialog(24);
-        if (textbox) return { textbox, unpostable: null };
+        if (textbox) return { mode: 'discussion', textbox, buySellDialog: null, unpostable: null };
       }
     }
 
-    // 4. 若封面圖＋置頂公告較高，稍微往下捲動再找一次
+    // 4. 若封面圖＋置頂公告較高，稍微往下捲動再找一般發文入口
     window.scrollTo({ top: 450, behavior: 'instant' });
     await sleep(600);
     if (clickTopComposerTrigger()) {
       textbox = await pollForComposerDialog(16);
-      if (textbox) return { textbox, unpostable: null };
+      if (textbox) return { mode: 'discussion', textbox, buySellDialog: null, unpostable: null };
     }
 
-    // 5. 捲回頂部最後重試一次
+    // 5. 若為純「商品拍賣」社團：點擊「商品拍賣」→ 自動選「出售商品」進入表單
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    await sleep(300);
+    let buySellTriggered = clickBuySellComposerTrigger();
+    if (!buySellTriggered) {
+      window.scrollTo({ top: 450, behavior: 'instant' });
+      await sleep(500);
+      buySellTriggered = clickBuySellComposerTrigger();
+    }
+
+    if (buySellTriggered) {
+      let clickedTypeCard = false;
+      for (let i = 0; i < 24; i++) {
+        await sleep(250);
+        buySellDialog = findActiveBuySellFormDialog();
+        if (buySellDialog) {
+          return { mode: 'buy_sell', textbox: null, buySellDialog, unpostable: null };
+        }
+        if (!clickedTypeCard) {
+          const picker = findBuySellTypePickerDialog();
+          if (picker?.itemBtn) {
+            picker.itemBtn.click();
+            clickedTypeCard = true;
+          }
+        }
+      }
+    }
+
+    // 6. 捲回頂部最後重試一次一般發文入口
     window.scrollTo({ top: 0, behavior: 'instant' });
     await sleep(600);
     if (clickTopComposerTrigger()) {
       textbox = await pollForComposerDialog(16);
-      if (textbox) return { textbox, unpostable: null };
+      if (textbox) return { mode: 'discussion', textbox, buySellDialog: null, unpostable: null };
     }
 
-    return { textbox: null, unpostable: detectUnpostableGroup() };
+    return { mode: null, textbox: null, buySellDialog: null, unpostable: detectUnpostableGroup() };
   }
 
   // C1: 精準捕捉剛發佈的貼文網址（排除置頂貼文＋辨識待審核狀態）
@@ -806,7 +1080,7 @@
     };
   }
 
-  // A6: 真半自動模式監聽器 — 偵測夥伴點擊「發佈」或關閉彈窗後通知背景繼續輪播
+  // A6: 真半自動模式監聽器 — 偵測夥伴點擊「發佈」或關閉彈窗後通知背景繼續輪播（相容一般討論與商品拍賣兩段式彈窗）
   function watchManualGroupPublish(taskMeta) {
     if (window.__FB_MANUAL_WATCHER_CLEANUP__) {
       window.__FB_MANUAL_WATCHER_CLEANUP__();
@@ -856,7 +1130,7 @@
 
     const onClick = (e) => {
       const btn = e.target.closest('div[role="button"], button');
-      if (!btn) return;
+      if (!btn || btn.getAttribute('aria-disabled') === 'true') return;
       const inDialog = btn.closest('div[role="dialog"]');
       if (!inDialog) return;
       const label = (btn.getAttribute('aria-label') || btn.innerText || '').trim();
@@ -866,15 +1140,234 @@
     };
     document.addEventListener('click', onClick, true);
 
-    // 備援輪詢：若發文彈窗已消失，表示可能已完成送出
-    let hadDialog = Boolean(findValidGroupComposerDialogTextbox());
+    // 備援輪詢：若發文彈窗已消失，表示可能已完成送出（商品拍賣從第2步按「繼續」進入第3步時彈窗仍存在，不會誤觸結束）
+    const hasComposerDialog = () => Boolean(findValidGroupComposerDialogTextbox() || findAnyBuySellDialog());
+    let hadDialog = hasComposerDialog();
     pollTimer = setInterval(() => {
-      const hasDialogNow = Boolean(findValidGroupComposerDialogTextbox());
+      const hasDialogNow = hasComposerDialog();
       if (hadDialog && !hasDialogNow) {
         finish('貼文已送出');
       }
       hadDialog = hasDialogNow;
     }, 1000);
+  }
+
+  // 填寫純「商品拍賣」社團彈窗（「出售商品」表單：照片 → 標題 → 價格 → 狀況 → 說明 → 地點 → 繼續 → 發佈）
+  async function handleFillBuySellGroupDialog(dialog, payload, images) {
+    showToast('🛍️ 偵測到商品拍賣社團，正在自動填入「出售商品」表單...', 'info');
+
+    const rawTitle = (payload.parsed?.title || '').trim();
+    const fallbackLine = (payload.fullText || '').split('\n').map((s) => s.trim()).find(Boolean) || '';
+    const titleVal = (rawTitle || fallbackLine || '精選好屋').slice(0, 95);
+
+    const rawPrice = String(payload.parsed?.price || '').replace(/[^\d]/g, '');
+    const priceFromWan = payload.parsed?.priceWan && Number(payload.parsed.priceWan) > 0
+      ? String(Math.round(Number(payload.parsed.priceWan) * 10000))
+      : '';
+    const priceDigits = rawPrice || priceFromWan || '0';
+    const locationVal = (payload.parsed?.location || '').trim();
+
+    const filled = [];
+    let imgCount = 0;
+
+    // 1. 先上傳圖片（最多 42 張），讓臉書在填字期間同步上傳預覽
+    if (images && images.length > 0) {
+      const res = await uploadImagesToFB(images.slice(0, 42), dialog, {
+        antiDupImage: payload.antiDupImage !== false,
+        coverOffset: payload.coverOffset || 0
+      });
+      imgCount = res.uploaded;
+      await sleep(600);
+    }
+
+    // 2. 標題
+    const titleEl = findMarketplaceInputByLabels(SELECTORS().marketplaceFieldLabels.title, dialog);
+    if (titleEl && titleVal) {
+      setReactInputValue(titleEl, titleVal);
+      filled.push('標題');
+      await sleep(200);
+    }
+
+    // 3. 價格
+    const priceEl = findMarketplaceInputByLabels(SELECTORS().marketplaceFieldLabels.price, dialog);
+    if (priceEl && priceDigits) {
+      setReactInputValue(priceEl, priceDigits);
+      filled.push('價格');
+      await sleep(200);
+    }
+
+    // 4. 類別（選填，部分社團表單有此下拉，無則自動略過）
+    const catOk = await selectDropdownOption(
+      SELECTORS().marketplaceDropdowns.categoryLabel,
+      SELECTORS().marketplaceDropdowns.categoryDefaultOption,
+      dialog
+    );
+    if (catOk) {
+      filled.push('類別');
+      await sleep(200);
+    }
+
+    // 5. 狀況（必填，優先選「全新」）
+    const condOk = await selectDropdownOption(
+      SELECTORS().marketplaceDropdowns.conditionLabel,
+      SELECTORS().marketplaceDropdowns.conditionDefaultOption,
+      dialog
+    );
+    if (condOk) {
+      filled.push('狀況');
+      await sleep(250);
+    }
+
+    // 6. 說明（支援預設已展開之更多詳情）
+    if (payload.fullText) {
+      const descEl = await ensureMoreDetailsExpanded(dialog);
+      if (descEl) {
+        setReactInputValue(descEl, payload.fullText);
+        filled.push('說明');
+        await sleep(250);
+      }
+    }
+
+    // 7. 地點（若臉書已有預填正確縣市則不重複打亂；不同且非空時才更新並選建議）
+    const locEl = findMarketplaceInputByLabels(SELECTORS().marketplaceFieldLabels.location, dialog);
+    if (locEl && locationVal) {
+      const currentLoc = (locEl.value || '').trim();
+      if (currentLoc !== locationVal) {
+        const picked = await fillLocationAndSelectSuggestion(locEl, locationVal);
+        filled.push(picked ? '地點(已選建議)' : '地點');
+      } else {
+        filled.push('地點(已預填)');
+      }
+    }
+
+    const groupTitle = (document.title || '').replace(/\s*\|\s*Facebook.*$/i, '').trim() || 'FB 社團';
+
+    if (payload.autoSubmit) {
+      const nextLabels = SELECTORS().buySellNextButtonLabels || ['繼續', '下一步', 'Next', 'Continue'];
+      const postLabels = SELECTORS().groupPostButtonLabels || ['發佈', '張貼', 'Post', 'Publish'];
+      let actionBtn = null;
+      let actionType = null;
+
+      for (let i = 0; i < 38; i++) {
+        const anom = checkPageForAnomaly();
+        if (anom) {
+          showToast(`🛑 ${anom}`, 'error');
+          return { ok: false, anomaly: true, error: anom };
+        }
+        const pubBtn = findDialogActionButton(dialog, postLabels, true);
+        if (pubBtn) {
+          actionBtn = pubBtn;
+          actionType = 'publish';
+          break;
+        }
+        const nxtBtn = findDialogActionButton(dialog, nextLabels, true);
+        if (nxtBtn) {
+          actionBtn = nxtBtn;
+          actionType = 'next';
+          break;
+        }
+        await sleep(400);
+      }
+
+      let published = false;
+      if (actionType === 'publish' && actionBtn) {
+        actionBtn.click();
+        published = true;
+      } else if (actionType === 'next' && actionBtn) {
+        actionBtn.click();
+        await sleep(700);
+        for (let j = 0; j < 30; j++) {
+          const anom = checkPageForAnomaly();
+          if (anom) {
+            showToast(`🛑 ${anom}`, 'error');
+            return { ok: false, anomaly: true, error: anom };
+          }
+          if (!document.body.contains(dialog)) {
+            break;
+          }
+          const pubBtn = findDialogActionButton(dialog, postLabels, true);
+          if (pubBtn) {
+            pubBtn.click();
+            published = true;
+            break;
+          }
+          await sleep(350);
+        }
+      }
+
+      if (!published) {
+        const alerts = Array.from(dialog.querySelectorAll('[role="alert"]'))
+          .filter((a) => {
+            if (!isVisibleInDialogViewport(a, dialog)) return false;
+            const r = a.getBoundingClientRect();
+            return r.width > 5 && r.height > 5;
+          })
+          .map((a) => (a.innerText || '').trim())
+          .filter(Boolean);
+        const alertHint = alerts.length > 0 ? `（${alerts[0]}）` : '';
+        const errMsg = `商品拍賣表單未能點擊「繼續／發佈」按鈕${alertHint}，請檢查必填欄位或是否缺少相片。`;
+        showToast(`❌ ${errMsg}`, 'error');
+        return {
+          ok: false,
+          skippedUnpostable: false,
+          retryable: false,
+          reasonCode: 'buy_sell_submit_blocked',
+          reasonLabel: '商品拍賣表單未通過驗證',
+          error: errMsg
+        };
+      }
+
+      await sleep(4000);
+      const postAnomaly = checkPageForAnomaly();
+      if (postAnomaly) {
+        showToast(`🛑 ${postAnomaly}`, 'error');
+        return { ok: false, anomaly: true, error: postAnomaly };
+      }
+
+      const cap = findLatestPublishedPostResult(titleVal, payload.parsed?.roadAddress || locationVal);
+      showToast(
+        cap.postStatus === 'pending'
+          ? `⏳ 商品拍賣貼文已送出，等待管理員審核（${imgCount} 張照片）`
+          : `🚀 已自動發佈商品拍賣貼文（含 ${imgCount} 張照片）！`,
+        'success'
+      );
+      return {
+        ok: true,
+        submitted: true,
+        buySellListing: true,
+        filled,
+        imgCount,
+        postUrl: cap.postUrl,
+        postStatus: cap.postStatus,
+        urlUncertain: cap.urlUncertain,
+        groupName: groupTitle
+      };
+    }
+
+    if (payload.watchManual) {
+      watchManualGroupPublish({
+        taskId: payload.taskId,
+        title: titleVal,
+        roadAddress: payload.parsed?.roadAddress || locationVal,
+        groupName: payload.groupName || groupTitle,
+        mode: 'buy_sell'
+      });
+      showToast(`✋ 商品拍賣表單已填入（${imgCount} 張照），請確認後按「繼續」→「發佈」（外掛會自動接續輪播）`, 'info');
+    } else {
+      showToast(`✅ 商品拍賣表單已填入（${filled.join('、')}＋${imgCount} 張照片），請確認後按「繼續」→「發佈」！`, 'success');
+    }
+
+    return {
+      ok: true,
+      submitted: false,
+      waitingManual: Boolean(payload.watchManual),
+      buySellListing: true,
+      filled,
+      imgCount,
+      postUrl: location.href.split('?')[0].replace(/\/+$/, '') + '/',
+      postStatus: 'active',
+      groupName: groupTitle
+    };
   }
 
   async function handleFillGroupPost(payload) {
@@ -888,6 +1381,14 @@
 
       showToast('⏳ 正在開啟社團發文框並填入圖文...', 'info');
       const openResult = await ensureGroupComposerOpen();
+      const images = stagedToken && window.__FB_STAGED_IMAGES__.has(stagedToken)
+        ? window.__FB_STAGED_IMAGES__.get(stagedToken)
+        : (payload.images || []);
+
+      if (openResult?.mode === 'buy_sell' && openResult.buySellDialog) {
+        return await handleFillBuySellGroupDialog(openResult.buySellDialog, payload, images);
+      }
+
       const textbox = openResult?.textbox || null;
       const unpostable = openResult?.unpostable || null;
       if (!textbox) {
@@ -929,10 +1430,6 @@
       await pasteTextToEditable(textbox, payload.fullText);
       await sleep(450);
 
-      const images = stagedToken && window.__FB_STAGED_IMAGES__.has(stagedToken)
-        ? window.__FB_STAGED_IMAGES__.get(stagedToken)
-        : (payload.images || []);
-
       let imgCount = 0;
       if (images && images.length > 0) {
         const res = await uploadImagesToFB(images, dialogRoot, {
@@ -946,12 +1443,18 @@
       const groupTitle = (document.title || '').replace(/\s*\|\s*Facebook.*$/i, '').trim() || 'FB 社團';
 
       if (payload.autoSubmit) {
-        const dialogRoot = textbox.closest('div[role="dialog"]') || document;
-        const buttons = Array.from(dialogRoot.querySelectorAll('div[role="button"], button'));
-        const postBtn = buttons.find((btn) => {
-          const label = (btn.getAttribute('aria-label') || btn.innerText || '').trim();
-          return SELECTORS().groupPostButtonLabels.includes(label) && btn.getAttribute('aria-disabled') !== 'true';
-        });
+        let postBtn = null;
+        for (let i = 0; i < 8; i++) {
+          const buttons = Array.from(dialogRoot.querySelectorAll('div[role="button"], button'));
+          postBtn = buttons.find((btn) => {
+            if (isInsideAriaHidden(btn, dialogRoot)) return false;
+            const label = (btn.getAttribute('aria-label') || btn.innerText || '').trim();
+            return SELECTORS().groupPostButtonLabels.includes(label) && btn.getAttribute('aria-disabled') !== 'true' && !btn.disabled;
+          });
+          if (postBtn) break;
+          await sleep(350);
+        }
+
         if (postBtn) {
           postBtn.click();
           await sleep(3600);
@@ -980,7 +1483,16 @@
           };
         }
 
-        showToast(`⚠️ 圖文已填入（${imgCount} 張照），但找不到可點擊的「發佈」按鈕，轉為待手動送出。`, 'warn');
+        const errMsg = `圖文已填入（${imgCount} 張照），但找不到可點擊的「發佈」按鈕，已略過以避免誤判為成功。`;
+        showToast(`❌ ${errMsg}`, 'error');
+        return {
+          ok: false,
+          skippedUnpostable: false,
+          retryable: false,
+          reasonCode: 'post_btn_not_found',
+          reasonLabel: '找不到可點擊的發佈按鈕',
+          error: errMsg
+        };
       }
 
       if (payload.watchManual) {

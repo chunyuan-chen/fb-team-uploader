@@ -4,8 +4,8 @@
  */
 (() => {
   const DEFAULT_SELECTORS = {
-    version: '3.3.2',
-    updatedAt: '2026-12-03',
+    version: '3.3.3',
+    updatedAt: '2026-12-09',
     fileInput: [
       'input[type="file"][accept*="image"]',
       'input[type="file"][multiple]',
@@ -44,6 +44,33 @@
       'Discussion',
       'Discuss'
     ],
+    buySellComposerTriggers: [
+      '商品拍賣',
+      '銷售商品',
+      '出售商品',
+      '賣東西',
+      '刊登商品',
+      'Sell something',
+      'Sell Something'
+    ],
+    buySellTypePickerKeywords: [
+      '選擇商品類型',
+      '上架新商品',
+      'Choose listing type',
+      'Create new listing'
+    ],
+    buySellItemTypeLabels: [
+      '出售商品',
+      '待售商品',
+      'Item for sale',
+      'Item for Sale'
+    ],
+    buySellNextButtonLabels: [
+      '繼續',
+      '下一步',
+      'Next',
+      'Continue'
+    ],
     groupDialogTextbox: [
       'div[role="dialog"] div[role="textbox"][contenteditable="true"]'
     ],
@@ -75,12 +102,12 @@
       'Photo/video',
       'Add photos/videos'
     ],
-    groupPostButtonLabels: ['發佈', '張貼', 'Post'],
+    groupPostButtonLabels: ['發佈', '張貼', 'Post', 'Publish'],
     marketplaceDropdowns: {
       categoryLabel: ['類別', 'Category'],
       categoryDefaultOption: ['其他商品', '其他', 'Miscellaneous'],
       conditionLabel: ['狀況', 'Condition'],
-      conditionDefaultOption: ['全新', 'New']
+      conditionDefaultOption: ['全新', 'New', '二手－幾乎全新', '二手－狀況良好', 'Used - Like New', 'Used - Good']
     },
     moreDetailsLabels: ['更多詳情', 'More details'],
     marketplaceFieldLabels: {
